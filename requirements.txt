@@ -1,0 +1,7 @@
+# Install PyTorch FIRST with the CUDA build for your machine, see README.
+# (A plain `pip install torch` on Windows gives a CPU-only build.)
+numpy
+nvidia-ml-py      # NVML power/energy readings (import pynvml)
+torch-pruning     # structured pruning (Luka)
+captum            # Integrated Gradients (Emma)
+# SNACK: install steps go in README once Alexander has them working.
