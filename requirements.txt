@@ -4,4 +4,7 @@ numpy
 nvidia-ml-py      # NVML power/energy readings (import pynvml)
 torch-pruning     # structured pruning (Luka)
 captum            # Integrated Gradients (Emma)
+aeon              # UCR/UEA dataset loading
+scikit-learn
+pytest
 # SNACK: install steps go in README once Alexander has them working.
