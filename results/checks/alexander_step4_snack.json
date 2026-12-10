@@ -1,0 +1,36 @@
+{
+  "who": "alexander",
+  "step": "step4_snack",
+  "ok": true,
+  "env": {
+    "os": "Windows 11",
+    "python": "3.12.16",
+    "time": "2026-12-10T14:20:37",
+    "torch": "2.14.1+cu130",
+    "torch_cuda": "13.0",
+    "cuda_available": true,
+    "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+    "compute_capability": "8.6"
+  },
+  "data": {
+    "kernel_compiled": true,
+    "outputs_match": true,
+    "max_abs_diff": 4.57763671875e-05,
+    "per_batch_size": {
+      "1": {
+        "max_abs_diff": 2.288818359375e-05,
+        "match": true
+      },
+      "32": {
+        "max_abs_diff": 3.0517578125e-05,
+        "match": true
+      },
+      "256": {
+        "max_abs_diff": 4.57763671875e-05,
+        "match": true
+      }
+    },
+    "layer": "1024x1024, sparsity 0.9, nnz 104858"
+  },
+  "notes": ""
+}
