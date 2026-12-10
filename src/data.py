@@ -6,11 +6,14 @@
 All arrays have shape (n_samples, n_channels, length). The validation set is a
 stratified part of the official training set; the official test set is untouched.
 Normalisation statistics come from the training part only (after the validation split).
+Parsed arrays are cached as data/<name>/<name>_arrays.npz, so later loads skip aeon.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -24,6 +27,7 @@ DATASETS: tuple[str, ...] = ("FordA", "ElectricDevices", "StarLightCurves", "Fac
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # Guards against division by zero for channels that are constant in the training part.
 MIN_STD = 1e-8
+CACHE_KEYS: tuple[str, ...] = ("X_train", "y_train", "X_test", "y_test", "class_names")
 
 
 @dataclass
@@ -65,7 +69,63 @@ class TimeSeriesDataset:
 
 
 def load_raw(name: str, data_dir: str | Path = DEFAULT_DATA_DIR) -> dict:
-    """Load the official train and test split, downloading into `data_dir` if needed."""
+    """Load the official train and test split, from the .npz cache if it is usable."""
+    path = cache_path(name, data_dir)
+    raw = load_cache(path)
+    if raw is None:
+        raw = load_from_aeon(name, data_dir)
+        save_cache(path, raw)
+    return raw
+
+
+def cache_path(name: str, data_dir: str | Path = DEFAULT_DATA_DIR) -> Path:
+    """Location of the parsed arrays of a dataset: data/<name>/<name>_arrays.npz."""
+    return Path(data_dir) / name / f"{name}_arrays.npz"
+
+
+def load_cache(path: Path) -> dict | None:
+    """Raw arrays from the cache, or None if the file is missing or broken."""
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as npz:
+            raw = {key: npz[key] for key in CACHE_KEYS}
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return None
+    if not _is_valid_raw(raw):
+        return None
+    raw["class_names"] = raw["class_names"].tolist()
+    return raw
+
+
+def save_cache(path: Path, raw: dict) -> None:
+    """Write the raw arrays to `path` via a temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    arrays = {key: np.asarray(raw[key]) for key in CACHE_KEYS}
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrays)
+    # An interrupted write leaves only the .tmp file, never a half-written cache.
+    os.replace(tmp, path)
+
+
+def _is_valid_raw(raw: dict) -> bool:
+    """Basic consistency check of cached arrays."""
+    return (
+        all(
+            raw[f"X_{split}"].ndim == 3
+            and raw[f"X_{split}"].dtype == np.float32
+            and raw[f"y_{split}"].ndim == 1
+            and raw[f"y_{split}"].dtype.kind == "U"
+            and len(raw[f"X_{split}"]) == len(raw[f"y_{split}"])
+            for split in ("train", "test")
+        )
+        and raw["X_train"].shape[1:] == raw["X_test"].shape[1:]
+    )
+
+
+def load_from_aeon(name: str, data_dir: str | Path = DEFAULT_DATA_DIR) -> dict:
+    """Parse the official split with aeon, downloading into `data_dir` if needed."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     raw = {}

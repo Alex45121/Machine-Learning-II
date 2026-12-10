@@ -8,11 +8,14 @@ import numpy as np
 import pytest
 import torch
 
+import src.data
 from src.data import (
     DATASETS,
     build_dataset,
+    cache_path,
     encode_labels,
     load_dataset,
+    load_raw,
     make_dataloaders,
     quick_subset,
     stratified_counts,
@@ -272,6 +275,69 @@ def test_dataloaders() -> None:
 def test_dataloaders_with_empty_val_split() -> None:
     ds = build_dataset("syn", make_raw(), val_fraction=0.0)
     assert len(list(make_dataloaders(ds, batch_size=8)["val"])) == 0
+
+
+class FakeAeon:
+    """Stands in for aeon's load_classification and counts how often it is called."""
+
+    def __init__(self) -> None:
+        self.raw = make_raw()
+        self.calls = 0
+
+    def __call__(self, name: str, split: str, extract_path: str, return_metadata: bool):
+        self.calls += 1
+        meta = {"class_values": self.raw["class_names"]}
+        return self.raw[f"X_{split}"].astype(np.float64), self.raw[f"y_{split}"], meta
+
+
+@pytest.fixture
+def fake_aeon(monkeypatch: pytest.MonkeyPatch) -> FakeAeon:
+    fake = FakeAeon()
+    monkeypatch.setattr(src.data, "load_classification", fake)
+    return fake
+
+
+def assert_same_raw(a: dict, b: dict) -> None:
+    for key in ("X_train", "y_train", "X_test", "y_test"):
+        np.testing.assert_array_equal(a[key], b[key])
+        assert a[key].dtype == b[key].dtype
+    assert a["class_names"] == b["class_names"]
+
+
+def test_cache_is_written_and_reused(fake_aeon: FakeAeon, tmp_path) -> None:
+    first = load_raw("Syn", tmp_path)
+    assert fake_aeon.calls == 2
+    assert cache_path("Syn", tmp_path).is_file()
+
+    second = load_raw("Syn", tmp_path)
+    assert fake_aeon.calls == 2
+    assert_same_raw(first, second)
+    assert second["X_train"].dtype == np.float32
+    assert second["class_names"] == ["b", "a", "c"]
+
+
+def test_cache_is_independent_of_settings(fake_aeon: FakeAeon, tmp_path) -> None:
+    a = load_dataset("Syn", val_fraction=0.2, split_seed=0, data_dir=tmp_path)
+    b = load_dataset("Syn", val_fraction=0.3, split_seed=1, pad_to_multiple=16, data_dir=tmp_path)
+    assert fake_aeon.calls == 2
+    assert len(a.y_val) == 20 and len(b.y_val) == 30 and b.length == 64
+    np.testing.assert_array_equal(a.y_test, b.y_test)
+
+
+@pytest.mark.parametrize("content", [b"", b"not a zip file", None])
+def test_broken_cache_falls_back_to_aeon(fake_aeon: FakeAeon, tmp_path, content) -> None:
+    path = cache_path("Syn", tmp_path)
+    path.parent.mkdir(parents=True)
+    if content is None:
+        # A valid .npz that lacks the test arrays.
+        np.savez(path, X_train=np.zeros((2, 1, 3), dtype=np.float32))
+    else:
+        path.write_bytes(content)
+
+    raw = load_raw("Syn", tmp_path)
+    assert fake_aeon.calls == 2
+    assert_same_raw(raw, load_raw("Syn", tmp_path))
+    assert fake_aeon.calls == 2
 
 
 @pytest.mark.slow
