@@ -1,0 +1,203 @@
+\documentclass[11pt,a4paper,twocolumn]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{times}
+\usepackage[margin=2.5cm,columnsep=0.6cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[round]{natbib}
+\usepackage[colorlinks=true,citecolor=blue,linkcolor=blue,urlcolor=blue]{hyperref}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{8pt}{4pt}
+\setlist{itemsep=1pt,topsep=3pt,leftmargin=*}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\setlength{\bibsep}{2pt}
+
+\title{\textbf{Does Pruning Make a Model Faster on a Laptop?\\
+Comparing Five Ways to Remove Parts of a Network}}
+\author{Project proposal: Machine Learning II (2026--2027), Group 8\\[3pt]
+Alexander Kralev (s3743012) \quad Airidas Radzvilas (s2758083)\\
+Emma van den Broek (s2804859) \quad Luka Nikoli\'{c} (s4001486)\\
+Nikita Marin (s2807505)\\[3pt]
+University of Twente}
+\date{}
+
+\begin{document}
+\twocolumn[
+  \maketitle
+  \vspace{-3em}
+  \begin{center}
+  \begin{minipage}{0.82\textwidth}
+  \small\textbf{Abstract.}
+  Pruning papers usually report how many FLOPs a method saves, but fewer
+  FLOPs does not always mean a faster model. This project measures five ways
+  of removing parts of a network on a laptop GPU: masking weights, truly
+  sparse SNACK layers, NVIDIA 2:4 sparsity, removing neurons and removing
+  layers. They are compared at the same number of remaining weights on time
+  series classification, on accuracy, speed, energy and memory. Integrated
+  Gradients is used to check how each method changes what the model relies
+  on. The expected results are a fair comparison of real savings on consumer
+  hardware and a check of whether FLOP counts predict them.
+  \end{minipage}
+  \end{center}
+  \vspace{1em}
+]
+
+\section{Introduction}
+Pruning removes parts of a neural network to make it smaller. Pruning papers
+usually report the savings in FLOPs or weights, and a reported ``speedup'' can
+be measured time or just the drop in FLOPs \citep{blalock2020state}. FLOPs
+ignore how much work can run in parallel and the cost of reading memory, so
+fewer FLOPs does not always mean a faster model \citep{dehghani2022efficiency}.
+Most pruning code multiplies the weights by a mask of zeros and ones, so the
+GPU still does all the work and little of the promised savings comes back
+\citep{badour2026snack}. How parts are removed matters too: removing whole
+layers made large language models faster at small batch sizes, while making
+the layers thinner did not \citep{kim2024shortened}. Pruning can also change
+what a model relies on while its accuracy stays the same
+\citep{suwal2025sparse}. This project measures these effects on the kind of GPU
+a student actually owns: a laptop gaming GPU.
+
+The main research question: \emph{On a laptop GPU, how do five ways of
+removing parts of a network compare when each leaves the same number of
+weights, in accuracy, speed, energy and memory, and in which parts of the input
+the model relies on?} The five ways are (1) masking, (2) SNACK, (3) 2:4
+sparsity, (4) removing neurons and (5) removing layers.
+\begin{itemize}
+  \item \textbf{Q1} Which methods actually save time, energy or memory, and
+  does this change with batch size (1, 32, 256)?
+  \item \textbf{Q2} Does the drop in FLOPs predict the measured speedup?
+  \item \textbf{Q3} How much accuracy does each method lose with 50\%, 75\% or
+  90\% of the weights removed?
+  \item \textbf{Q4} How much do the Integrated Gradients scores, which show
+  which time steps a model relies on, change after pruning, and do they still
+  point to the time steps that really drive the prediction?
+\end{itemize}
+
+\section{Related Work}
+SNACK \citep{badour2026snack}, from the University of Twente, stores only the
+non-zero weights and multiplies with them using its own GPU code. On a consumer
+RTX~3070, one large layer at 90\% sparsity ran twice as fast as a dense layer,
+but a whole GPT-2 model was slower than the masked version at every sparsity
+level tested. SNACK is not compared with 2:4 or structured pruning, and
+explanations are not studied.
+
+NVIDIA GPUs since the Ampere generation support 2:4 sparsity, where 2 of every
+4 weights are zero, in hardware. In PyTorch's tutorial this made BERT 1.3 times
+faster at inference on a datacenter A100 \citep{cai2024semistructured}. A test
+on a laptop GPU or on small layers has not been found.
+
+Shortened LLaMA \citep{kim2024shortened} compared removing neurons and
+attention heads with removing whole layers in models of 7 and 13 billion
+weights. With one input at a time, only removing layers gave a clear speedup.
+Whether this holds for small models on a laptop has not been checked.
+
+Two studies looked at how pruning changes the saliency maps of image models.
+Light pruning made the maps more focused and heavy pruning less so
+\citep{suwal2025sparse}, and pruning made the explanations of traffic sign
+models clearer \citep{suwal2025smaller}. Neither used time series or measured
+speed and energy.
+
+The Dynamic Sparse Network \citep{xiao2022dsn} reached state-of-the-art
+accuracy on time series classification with, as its authors report, about half
+the memory and computation. It is the reason time series were chosen here. A
+comparison of all five methods on one laptop, measuring both cost and
+explanations, has not been found.
+
+\section{Proposed Method}
+\paragraph{Data.} Public datasets from the UCR \citep[univariate;][]{dau2019ucr}
+and UEA \citep[multivariate;][]{bagnall2018uea} archives, which DSN also used:
+FordA, ElectricDevices and StarLightCurves, and FaceDetection. The series are
+62 to 1024 steps long and each dataset has over 1000 test samples. The standard
+splits are kept, with part of the training data used for validation.
+
+\paragraph{Models.} SNACK and PyTorch's 2:4 support only speed up linear layers,
+so the main model is a small Transformer that cuts each series into patches
+(4--6 blocks, width 128--256). Almost all its work happens in linear layers.
+Layer sizes are multiples of 64, as PyTorch's 2:4 code requires for fp16. A
+plain MLP is a second, simpler model. Widths from 128 to 1024 are tried to see
+at what size SNACK and 2:4 start to pay off.
+
+\paragraph{Methods (Q1--Q3).} All five pruning methods start from the same
+trained, unpruned model, trained with 5 different random seeds. After pruning,
+each method gets the same number of retraining epochs.
+\begin{itemize}
+  \item \textbf{Masking:} the smallest weights are set to zero with a mask.
+  \item \textbf{SNACK:} the same weights, stored as truly sparse layers. Its
+  outputs must match masking up to rounding, which is a built-in bug check.
+  \item \textbf{2:4:} the 2 smallest of every 4 weights are removed, then the
+  model is retrained and run in fp16. This always removes exactly half of
+  the weights, so 2:4 is only tested at 50\%.
+  \item \textbf{Neurons:} the least useful hidden units and attention heads
+  are removed with Torch-Pruning \citep{fang2023depgraph}.
+  \item \textbf{Layers:} the blocks whose removal hurts validation accuracy
+  least are removed, as in \citet{kim2024shortened}.
+\end{itemize}
+Models are compared with 50\%, 75\% and 90\% of the weights in their linear
+layers removed. For layer removal we take the closest size we can reach. SNACK is built for fp32 and 2:4 needs
+half precision, so each method is compared with an unpruned model at the same
+precision.
+
+\paragraph{Measurement.} All timing is done on one laptop with an RTX~30 series or newer GPU (the exact laptop is still to be chosen), plugged in and in its highest power mode. Speed is the median of 200
+timed runs after 50 warm-up runs, at batch sizes 1, 32 and 256. Energy is read
+through NVML (pynvml or Zeus) minus idle power, with clock speed and
+temperature logged to catch thermal throttling. Peak GPU memory is recorded.
+FLOPs are worked out from the number of non-zero weights, because FLOP-counting
+tools only see full-size matrices.
+
+\paragraph{Explanations (Q4).} Integrated Gradients
+\citep{sundararajan2017axiomatic} with a zero baseline gives each time step a
+score; for multivariate data the channels are summed. Each pruned model is
+compared with the original using Spearman rank correlation, as in
+\citet{adebayo2018sanity}, and the overlap of the top 10\% of time steps.
+Faithfulness is checked with the deletion test of \citet{petsiuk2018rise}: the
+most important steps are replaced by the baseline and the drop in the model's
+confidence is tracked.
+
+\paragraph{Expectations and success criteria.} Masking is expected to give no
+speedup, SNACK only at high sparsity and small batches, and 2:4 only for large
+layers. Removing layers should help most at batch size 1. The project succeeds
+if all five methods are measured under the same conditions and Q1--Q4 can be
+answered, including negative results such as 2:4 not being faster on a laptop.
+
+\section{Planning}
+\textbf{Roles:} Nikita: data, measurement and masking; Alexander: SNACK;
+Airidas: 2:4; Luka: neurons and layers; Emma: explanations.
+
+\smallskip
+\noindent{\small
+\begin{tabularx}{\columnwidth}{@{}p{2.15cm} L@{}}
+\toprule
+\textbf{When} & \textbf{Steps}\\
+\midrule
+until 6 Dec & Proposal\\
+7--10 Dec & Check GPUs; run SNACK and 2:4 examples; feedback in lab session (10 Dec)\\
+11--21 Dec & Use feedback; data, unpruned models, benchmark script\\
+22 Dec--4 Jan & Each method once on one dataset (holidays)\\
+5--18 Jan & Full runs: all methods, sizes, datasets, seeds\\
+19--25 Jan & Integrated Gradients and comparisons\\
+26 Jan--end & Analysis, poster, report\\
+\bottomrule
+\end{tabularx}}
+
+\smallskip
+\noindent Main risks: SNACK or 2:4 not running or not faster on our laptops,
+missing or coarse energy readings, thermal throttling and the winter break. The
+MLP is cut first. If time is left, a small reinforcement learning network is
+tested at batch size 1.
+
+\paragraph{AI statement.} Claude Opus 5.5 was used to check grammar, to help
+draft and edit the text, and to check whether the cited sources support the
+claims made. The research idea, the choice of methods and the planning are our
+own.
+
+\small
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

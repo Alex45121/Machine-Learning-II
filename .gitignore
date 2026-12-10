@@ -227,3 +227,22 @@ data/
 checkpoints/
 *.pt
 *.pth
+*.ckpt
+# Raw UCR/UEA dataset files, wherever they end up
+*.arff
+*.ts
+
+# LaTeX build files
+*.aux
+*.log
+*.bbl
+*.blg
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.toc
+
+# OS
+.DS_Store
+Thumbs.db
