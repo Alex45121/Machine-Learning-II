@@ -44,7 +44,7 @@ class ModelConfig:
     n_classes: int
     width: int = 128  # hidden size of every block
     depth: int = 4  # number of blocks
-    patch_len: int = 8  # time steps per patch (Transformer only)
+    patch_len: int = 16  # time steps per patch (Transformer only); 16 won the 11 Dec sweep
     n_heads: int = 4  # attention heads (Transformer only)
     mlp_ratio: int = 4  # feed-forward size = mlp_ratio * width (Transformer only)
     dropout: float = 0.1

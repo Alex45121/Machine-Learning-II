@@ -17,9 +17,9 @@ from src.models import (
     save_checkpoint,
 )
 
-# (channels, length padded to a multiple of 8, classes) for the four project datasets
+# (channels, length padded to a multiple of 16, classes) for the four project datasets
 SHAPES = {
-    "FordA": (1, 504, 2),
+    "FordA": (1, 512, 2),
     "ElectricDevices": (1, 96, 7),
     "StarLightCurves": (1, 1024, 3),
     "FaceDetection": (144, 64, 2),
@@ -89,9 +89,9 @@ def test_fewer_heads_after_pruning_still_runs():
 
 def test_bad_config_is_rejected():
     with pytest.raises(ValueError):
-        ModelConfig(kind="transformer", n_channels=1, length=500, n_classes=2, patch_len=8)
+        ModelConfig(kind="transformer", n_channels=1, length=500, n_classes=2, patch_len=16)
     with pytest.raises(ValueError):
-        ModelConfig(kind="cnn", n_channels=1, length=504, n_classes=2)
+        ModelConfig(kind="cnn", n_channels=1, length=512, n_classes=2)
 
 
 @pytest.mark.parametrize("kind", ["transformer", "mlp"])
@@ -155,5 +155,47 @@ def test_prunable_layers_accept_2to4():
         keep = groups.abs().topk(2, dim=1).indices
         mask = torch.zeros_like(groups, dtype=torch.bool).scatter_(1, keep, True).reshape(w.shape)
         lin.weight = torch.nn.Parameter(to_sparse_semi_structured(w * mask))
-    x = torch.randn(4, 1, 504, device="cuda", dtype=torch.half)
+    x = torch.randn(4, 1, 512, device="cuda", dtype=torch.half)
     assert model(x).shape == (4, 2)
+
+
+def test_lr_warmup_then_cosine():
+    f = train_mod.lr_factor(epochs=100, warmup=5)
+    assert [round(f(e), 2) for e in range(5)] == [0.2, 0.4, 0.6, 0.8, 1.0]
+    assert f(5) == pytest.approx(1.0)
+    assert f(99) < 0.01
+    assert all(f(e) >= f(e + 1) for e in range(5, 99))  # only goes down after warmup
+
+
+def test_run_name_and_train_args_in_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(train_mod, "load_dataset", lambda *a, **kw: fake_dataset())
+    args = train_mod.parse_args([
+        "--quick", "--device", "cpu", "--name", "custom", "--lr", "3e-4",
+        "--checkpoint-dir", str(tmp_path / "ckpt"), "--results-dir", str(tmp_path / "res"),
+    ])
+    train_mod.train(args)
+    out = json.loads((tmp_path / "res" / "custom_quick.json").read_text())
+    assert out["train_args"]["lr"] == 3e-4
+    assert out["train_args"]["warmup_epochs"] == 5
+
+
+def test_sweep_runs_grid_and_resumes(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "sweep_baseline.py"
+    spec = importlib.util.spec_from_file_location("sweep_baseline", path)
+    sweep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sweep)
+    monkeypatch.setattr(train_mod, "load_dataset", lambda *a, **kw: fake_dataset())
+    argv = [
+        "--quick", "--device", "cpu", "--lrs", "1e-3", "3e-4", "--patch-lens", "8", "--dropouts", "0.1",
+        "--results-dir", str(tmp_path / "res"), "--checkpoint-dir", str(tmp_path / "ckpt"),
+    ]
+    rows = sweep.main(argv)
+    assert len(rows) == 2
+    summary = (tmp_path / "res" / "FordA_transformer_summary_quick.md").read_text()
+    assert summary.count("\n| ") == 3  # header + 2 runs (separator line starts with "|---")
+    called = []
+    monkeypatch.setattr(sweep, "train", lambda *a, **kw: called.append(1))
+    assert len(sweep.main(argv)) == 2 and not called  # second call reuses the JSON files

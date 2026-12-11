@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import random
 import time
@@ -38,13 +39,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--model", default="transformer", choices=MODEL_KINDS)
     p.add_argument("--seed", type=int, default=0, help="model init + shuffle seed (the val split is fixed)")
     p.add_argument("--epochs", type=int, default=100)
-    p.add_argument("--patience", type=int, default=15, help="stop after this many epochs without a better val acc")
+    p.add_argument("--patience", type=int, default=30, help="stop after this many epochs without a better val acc")
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=0.05)
+    p.add_argument("--warmup-epochs", type=int, default=5, help="linear LR warmup before the cosine decay")
     p.add_argument("--width", type=int, default=128, help="keep a multiple of 64")
     p.add_argument("--depth", type=int, default=4)
-    p.add_argument("--patch-len", type=int, default=8)
+    p.add_argument("--patch-len", type=int, default=16, help="chosen by the 11 Dec sweep")
     p.add_argument("--n-heads", type=int, default=4)
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
@@ -52,6 +54,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
     p.add_argument("--checkpoint-dir", default=str(ROOT / "checkpoints"))
     p.add_argument("--results-dir", default=str(ROOT / "results" / "train"))
+    p.add_argument("--name", default=None, help="file name for checkpoint and JSON (default: <dataset>_<model>_seed<k>)")
     return p.parse_args(argv)
 
 
@@ -65,6 +68,21 @@ def pick_device(name: str) -> torch.device:
     if name == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(name)
+
+
+def lr_factor(epochs: int, warmup: int):
+    """LR multiplier per epoch: linear warmup from 1/warmup to 1, then cosine decay towards 0.
+
+    Warmup keeps the first Transformer updates small, before the attention weights settle.
+    """
+
+    def f(epoch: int) -> float:  # epoch counts from 0
+        if epoch < warmup:
+            return (epoch + 1) / warmup
+        progress = (epoch - warmup) / max(epochs - warmup, 1)
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+    return f
 
 
 @torch.no_grad()
@@ -120,9 +138,11 @@ def train(args: argparse.Namespace) -> dict:
     )
     model = build_model(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_factor(epochs, 0 if args.quick else args.warmup_epochs))
 
-    tag = f"{args.dataset}_{args.model}_seed{args.seed}" + ("_quick" if args.quick else "")
+    tag = args.name or f"{args.dataset}_{args.model}_seed{args.seed}"
+    if args.quick:
+        tag += "_quick"
     ckpt_path = Path(args.checkpoint_dir) / f"{tag}.pt"
     best_acc, best_epoch, history = -1.0, -1, []
     start = time.perf_counter()
@@ -163,6 +183,11 @@ def train(args: argparse.Namespace) -> dict:
         "seed": args.seed,
         "quick": args.quick,
         "config": asdict(cfg),
+        "train_args": {
+            k: getattr(args, k)
+            for k in ["lr", "weight_decay", "warmup_epochs", "batch_size", "patience"]
+        }
+        | {"max_epochs": epochs},
         "best_epoch": best_epoch,
         "epochs_run": len(history),
         "val_acc": best_acc,
