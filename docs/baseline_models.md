@@ -146,11 +146,42 @@ The model no longer underfits. For the patch-16 runs the training loss ends betw
 
 The trend suggests patch 32 could be better again. We did not test it. The grid was fixed before the sweep, the result already meets the target, and adding settings after seeing results is how a search starts fitting the validation noise.
 
+## Final FordA baselines (11 Dec)
+
+Chosen setting (lr 1e-3, patch 16, dropout 0.1, warmup 5, patience 30), three seeds each, RTX 3060 laptop in native Windows. Files: `results/train/FordA_<model>_seed<k>.json`. The checkpoints stay on Airidas's laptop (`checkpoints/` is gitignored).
+
+| Model | Seed | Val acc | Test acc | Best epoch | Epochs run |
+|---|---|---|---|---|---|
+| Transformer | 0 | 0.915 | 0.899 | 28 | 58 |
+| Transformer | 1 | 0.907 | 0.894 | 43 | 73 |
+| Transformer | 2 | 0.902 | 0.880 | 38 | 68 |
+| MLP, width 256 | 0 | 0.814 | 0.802 | 24 | 54 |
+| MLP, width 256 | 1 | 0.810 | 0.769 | 51 | 81 |
+| MLP, width 256 | 2 | 0.809 | 0.770 | 69 | 99 |
+
+| Model | Test acc, mean ± sd over 3 seeds | Prunable weights |
+|---|---|---|
+| Transformer | 0.891 ± 0.010 | 786k of 800k (98%) |
+| MLP, width 256 | 0.780 ± 0.019 | 262k of 395k (66%) |
+
+### What these numbers mean for the pruning runs
+
+Seeds alone move test accuracy by about 2 points (Transformer 0.880 to 0.899). A pruning method that "loses 1 point" on one seed may have lost nothing. Every method should prune all three checkpoints and report the mean and spread, and compare each pruned model with its own unpruned seed.
+
+Val accuracy is higher than test accuracy on all six runs, by 1.3 to 4.1 points. FordA's train and test data come from the same conditions, so the likely reason is selection: we keep the epoch with the best val score, and that score is partly luck. Report test accuracy, never val.
+
+The MLP memorises the training set (training loss reaches 0.000) and stays near 0.78. It is weaker than the Transformer by 11 points. That is fine for its role as a second, simpler architecture, but a pruning result on the MLP says less about accuracy loss, because there is less accuracy to lose.
+
+### Two side findings
+
+Training is deterministic on this setup. Transformer seed 0 reproduced the sweep run exactly: the same loss and val accuracy at all 58 epochs. Anyone with the same code, seed and GPU type should get the same checkpoint.
+
+Wall-clock time is not. The same seed 0 run took 38.6 s in the sweep and 63.7 s later the same day, for identical work (58 epochs each). Per epoch the four Transformer runs took 0.66, 0.66, 0.81 and 1.10 s. That is a 65% spread on one laptop with no code change. Training time is not part of our measurements, but inference latency is, and the same thing will happen there unless we control the laptop: plugged in, highest power mode, nothing else running, the GPU allowed to cool between runs. Emma's setup notes already ask for this; these runs show why it matters. The benchmark script (task 5) should also record the GPU clock and temperature with each measurement, so that a slow run can be spotted afterwards.
+
 ## Next steps
 
-1. Train the chosen setting with seeds 0, 1 and 2 (`python -m src.train --dataset FordA --model transformer --seed k`, defaults are now the chosen setting) and commit the three JSON files to `results/train/`. These checkpoints are the starting point for every pruning method in Run 1 (18 Dec).
-2. Retrain the MLP the same way (`--model mlp --width 256`, seeds 0 to 2). Its input is now padded to 512 instead of 504, so the 11 Dec MLP run is out of date.
-3. Repeat the baseline for ElectricDevices, StarLightCurves and FaceDetection with the same setting. If one of them comes out far below published results, run the same 8-setting sweep on it.
+1. Repeat the baseline for ElectricDevices, StarLightCurves and FaceDetection with the same setting, three seeds each. If one comes out far below published results, run the 8-setting sweep on it.
+2. Hand the three FordA Transformer checkpoints to the group, so the five methods can start from them before Run 1 on 18 Dec.
 
 ## Tests
 
