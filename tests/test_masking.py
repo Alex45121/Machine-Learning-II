@@ -14,7 +14,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 import src.train as train_mod
-from src.data import TimeSeriesDataset, make_dataloaders
+from src.data import TimeSeriesDataset
 from src.interface import (
     TARGET_SPARSITIES,
     PrunedResult,
@@ -25,11 +25,6 @@ from src.interface import (
 from src.methods import masking
 from src.models import count_params, load_checkpoint, prunable_linears
 from tests.helpers import cpu_row
-
-
-@pytest.fixture
-def loaders(forda: TimeSeriesDataset) -> dict[str, DataLoader]:
-    return make_dataloaders(forda, batch_size=32)
 
 
 def prune_without_finetuning(

@@ -1,4 +1,4 @@
-"""Fixtures shared by the tests of the interface and the pruning methods.
+"""Fixtures shared by the tests of the interface, the fine-tuning and the pruning methods.
 
 Uses checkpoints/FordA_transformer_seed<k>.pt when it exists; otherwise a model is trained
 in quick mode on the CPU first (a few seconds, FordA is downloaded if it is not in data/).
@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 import torch.nn as nn
+from torch.utils.data import DataLoader
 
-from src.data import TimeSeriesDataset, load_dataset, quick_subset
+from src.data import TimeSeriesDataset, load_dataset, make_dataloaders, quick_subset
 from src.interface import checkpoint_paths
 from src.models import load_checkpoint
 from tests.helpers import train_quick
@@ -34,3 +35,8 @@ def forda(checkpoint: Path) -> TimeSeriesDataset:
 def model(checkpoint: Path) -> nn.Module:
     model, _ = load_checkpoint(checkpoint)
     return model.eval()
+
+
+@pytest.fixture
+def loaders(forda: TimeSeriesDataset) -> dict[str, DataLoader]:
+    return make_dataloaders(forda, batch_size=32)

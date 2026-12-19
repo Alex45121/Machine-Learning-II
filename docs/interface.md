@@ -1,6 +1,6 @@
 # Interface for the pruning methods (task 5)
 
-Nick, 17 Dec 2026. Code: `src/interface.py`, example method `src/methods/no_pruning.py`, tests in `tests/test_interface.py`.
+Nick, 17 Dec 2026. Code: `src/interface.py`, example method `src/methods/no_pruning.py`, shared fine-tuning `src/finetune.py`, tests in `tests/test_interface.py`.
 
 All five methods start from the same checkpoints, prune the same layers, get the same fine-tuning budget and write results in the same format. This file says how. If a method cannot follow a rule, tell the group before working around it, because then its numbers are no longer comparable.
 
@@ -30,6 +30,20 @@ def prune(model, sparsity, train_loader, val_loader, finetune_epochs) -> PrunedR
 - `finetune_epochs` is the fine-tuning budget after pruning. The runner passes `FINETUNE_EPOCHS` (10, to be confirmed by the group) to every method, so no method gets more training than another.
 - `val_loader` is for choosing things during fine-tuning (for example the best epoch). Never use the test set inside a method.
 - Call `check_prune_args(sparsity, finetune_epochs)` first; it rejects values outside the plan.
+
+## Fine-tuning
+
+Every method fine-tunes with the shared helper in `src/finetune.py`, never with its own loop, so the only difference between the methods is how they prune:
+
+```python
+from src.finetune import finetune
+
+finetune(pruned_model, train_loader, val_loader, finetune_epochs)  # in place
+```
+
+- All parameters are trained, including `embed`, `head`, biases and norms. Only the pruned weights stay zero, and that is up to the method: a `torch.nn.utils.prune` mask keeps them zero (masking), removing them does too (structured pruning).
+- Everyone uses the same optimizer and schedule: AdamW with lr `FINETUNE_LR` = 1e-3 (to be confirmed by the group) and weight decay `FINETUNE_WEIGHT_DECAY` = 0.05, both taken from the defaults of `src/train.py`, and a cosine decay without warmup. One training epoch is `train_epoch` from `src/train.py`, with gradient clipping at 1.0.
+- After every epoch the model is checked on the validation set, and the epoch with the best accuracy is kept. Epoch 0 is the model right after pruning, so when fine-tuning does not help, the pruned model comes back unchanged.
 
 ## Output: PrunedResult
 

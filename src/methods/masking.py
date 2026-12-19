@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import copy
 
-import torch
 import torch.nn as nn
 import torch.nn.utils.prune as torch_prune
 from torch.utils.data import DataLoader
 
+from src.finetune import finetune
 from src.interface import (
     PrunedResult,
     check_prune_args,
@@ -27,7 +27,6 @@ from src.interface import (
     sparsity_from_counts,
 )
 from src.models import count_params, prunable_linears
-from src.train import evaluate, lr_factor, parse_args, train_epoch
 
 
 def prune(
@@ -37,7 +36,7 @@ def prune(
     val_loader: DataLoader,
     finetune_epochs: int,
 ) -> PrunedResult:
-    """Mask a copy of `model` to `sparsity`, then fine-tune it with the masks fixed.
+    """Mask a copy of `model` to `sparsity`, then fine-tune it with src.finetune.
 
     `model` itself is not changed.
     """
@@ -61,32 +60,6 @@ def apply_global_mask(model: nn.Module, sparsity: float) -> None:
     torch_prune.global_unstructured(
         weights, pruning_method=torch_prune.L1Unstructured, amount=sparsity
     )
-
-
-def finetune(
-    model: nn.Module, train_loader: DataLoader, val_loader: DataLoader, epochs: int
-) -> None:
-    """Train with the optimizer settings of src/train.py and keep the best epoch by val accuracy.
-
-    The model right after pruning counts as epoch 0. The masks are buffers, not parameters,
-    so the optimizer never changes them and pruned weights stay zero.
-    """
-    if epochs == 0:
-        return
-    device = next(model.parameters()).device
-    defaults = parse_args([])
-    opt = torch.optim.AdamW(model.parameters(), lr=defaults.lr, weight_decay=defaults.weight_decay)
-    # No warmup: the model is already trained, only the pruned weights have to be made up for.
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_factor(epochs, warmup=0))
-    best_acc = evaluate(model, val_loader, device)["acc"]
-    best_state = copy.deepcopy(model.state_dict())
-    for _ in range(epochs):
-        train_epoch(model, train_loader, opt, device)
-        sched.step()
-        val_acc = evaluate(model, val_loader, device)["acc"]
-        if val_acc > best_acc:
-            best_acc, best_state = val_acc, copy.deepcopy(model.state_dict())
-    model.load_state_dict(best_state)
 
 
 def make_permanent(model: nn.Module) -> nn.Module:
