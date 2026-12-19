@@ -101,6 +101,21 @@ path = results_path("FordA", "transformer", "no_pruning", quick=False)
 
 One file per method means nobody edits the same file, so there are no merge conflicts.
 
+## Masking: a copy without masks (for SNACK)
+
+`masking.prune` (method 1, `src/methods/masking.py`) keeps the `torch.nn.utils.prune` masks in the returned model: each prunable layer holds `weight_orig` and `weight_mask` and multiplies them on every forward pass. That is the masked baseline we measure, so leave the masks in when timing method 1.
+
+To build SNACK layers from the same weights, take a copy with the masks applied for good:
+
+```python
+from src.methods import masking
+
+result = masking.prune(model, 0.9, loaders["train"], loaders["val"], FINETUNE_EPOCHS)
+plain = masking.make_permanent(result.model)
+```
+
+`plain` has plain `nn.Linear` layers with the pruned weights set to zero, gives the same predictions as `result.model` (up to rounding), and `count_nonzero_weights` gives the same count for both. `result.model` keeps its masks.
+
 ## Tests
 
-`python -m pytest tests/test_interface.py` runs on a CPU in under a minute. It uses `checkpoints/FordA_transformer_seed<k>.pt` if present, otherwise it first trains a quick model on FordA (2 epochs, 64 samples per split).
+`python -m pytest tests/test_interface.py` runs on a CPU in under a minute. It uses `checkpoints/FordA_transformer_seed<k>.pt` if present, otherwise it first trains a quick model on FordA (2 epochs, 64 samples per split). These fixtures are in `tests/conftest.py`, so the tests of each method can use them too (see `tests/test_masking.py`).
