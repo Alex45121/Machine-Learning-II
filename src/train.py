@@ -9,7 +9,7 @@ Writes
     results/train/<dataset>_<model>_seed<k>.json   accuracies, sizes, history, environment
 
 Other scripts can import the pieces:
-    from src.train import evaluate, train
+    from src.train import evaluate, train, train_epoch
 """
 
 from __future__ import annotations
@@ -85,6 +85,24 @@ def lr_factor(epochs: int, warmup: int):
     return f
 
 
+def train_epoch(
+    model: nn.Module, loader, opt: torch.optim.Optimizer, device: torch.device
+) -> float:
+    """One pass over `loader` with gradient clipping at 1.0. Returns the mean training loss."""
+    model.train()
+    loss_sum, n = 0.0, 0
+    for x, y in loader:
+        x, y = x.to(device), y.to(device)
+        loss = nn.functional.cross_entropy(model(x), y)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        loss_sum += loss.item() * y.numel()
+        n += y.numel()
+    return loss_sum / max(n, 1)
+
+
 @torch.no_grad()
 def evaluate(model: nn.Module, loader, device: torch.device) -> dict[str, float]:
     """Accuracy and mean cross-entropy loss of `model` on every batch of `loader`."""
@@ -148,22 +166,19 @@ def train(args: argparse.Namespace) -> dict:
     start = time.perf_counter()
 
     for epoch in range(1, epochs + 1):
-        model.train()
-        loss_sum, n = 0.0, 0
-        for x, y in loaders["train"]:
-            x, y = x.to(device), y.to(device)
-            loss = nn.functional.cross_entropy(model(x), y)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            loss_sum += loss.item() * y.numel()
-            n += y.numel()
+        train_loss = train_epoch(model, loaders["train"], opt, device)
         sched.step()
 
         val = evaluate(model, loaders["val"], device)
-        history.append({"epoch": epoch, "train_loss": loss_sum / max(n, 1), "val_acc": val["acc"], "val_loss": val["loss"]})
-        print(f"epoch {epoch:3d}  train_loss {loss_sum / max(n, 1):.4f}  val_acc {val['acc']:.4f}")
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "val_acc": val["acc"],
+                "val_loss": val["loss"],
+            }
+        )
+        print(f"epoch {epoch:3d}  train_loss {train_loss:.4f}  val_acc {val['acc']:.4f}")
 
         if val["acc"] > best_acc:
             best_acc, best_epoch = val["acc"], epoch
