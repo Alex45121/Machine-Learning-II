@@ -115,6 +115,33 @@ path = results_path("FordA", "transformer", "no_pruning", quick=False)
 
 One file per method means nobody edits the same file, so there are no merge conflicts.
 
+## The run script
+
+`src/run.py` runs dataset x model x seed x method x sparsity and writes the rows above:
+
+```bash
+python -m src.run --quick            # CPU smoke test: FordA, both models, seed 0, a few minutes
+python -m src.run --preset run1      # pilot: FordA, both models, seed 0, 0.5/0.75/0.9, all methods
+python -m src.run --preset run2      # all datasets, sparsities and seeds
+python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose yourself
+```
+
+- `no_pruning` always runs once per checkpoint (sparsity 0). Test accuracy is measured once and repeated on the rows for batch sizes 1, 32 and 256.
+- `--quick`: 64 samples per split, 1 fine-tuning epoch, batch size 32, rows in `results/quick/`. Without checkpoints it first trains a quick model. CPU runs also write to `results/quick/`.
+- Resume: a combination that is already in its CSV is skipped, so start the same command again after a crash. A failing combination is logged with its traceback in `run_<time>.log` (next to the CSVs) and the run goes on; the summary at the end lists what was done, skipped and failed. The log starts with the settings and the git commit.
+- Pruning and fine-tuning are seeded per combination, so a rerun gives the same model.
+- Methods are listed in `METHODS` in `src/run.py`. Adding one is one line, e.g. `"two_four": Method(two_four.prune, needs_gpu=True)`. Methods with `needs_gpu` are skipped on the CPU and in `--quick` mode. If a method returns `precision="fp16"`, the inputs are cast to fp16 for evaluation and measuring.
+- `derived_from`: SNACK does not prune itself. It converts the masked model of the masking run with the same dataset, model, seed and sparsity (`snack.from_masked`), so methods 1 and 2 have identical weights. The masked models are saved in `models/` next to the CSVs (gitignored); after a crash SNACK loads the saved model, and only prunes again if that file is missing.
+
+### Measuring
+
+All measuring is in one function, `measure(model, x, device)` in `src/measure.py`. It is a stub until the benchmark script (task 5) replaces it with the same signature and return keys:
+
+- Latency: median and IQR over 10 timed forward passes after 3 warmup passes.
+- Energy, GPU clock and temperature: from NVML on CUDA, empty on the CPU.
+- Peak memory: `torch.cuda.max_memory_allocated` on CUDA. On the CPU it is only the size of the parameters and buffers.
+- FLOPs: 2 x non-zero weights x rows of every `nn.Linear`, for one sample. Attention matmuls and layers that are not `nn.Linear` (such as SNACK's) are not counted, so these FLOPs are too low, most of all for SNACK.
+
 ## Masking: a copy without masks (for SNACK)
 
 `masking.prune` (method 1, `src/methods/masking.py`) keeps the `torch.nn.utils.prune` masks in the returned model: each prunable layer holds `weight_orig` and `weight_mask` and multiplies them on every forward pass. That is the masked baseline we measure, so leave the masks in when timing method 1.
