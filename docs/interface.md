@@ -130,6 +130,19 @@ plain = masking.make_permanent(result.model)
 
 `plain` has plain `nn.Linear` layers with the pruned weights set to zero, gives the same predictions as `result.model` (up to rounding), and `count_nonzero_weights` gives the same count for both. `result.model` keeps its masks.
 
+## SNACK: converting the masked model
+
+`snack.prune` (method 2, `src/methods/snack.py`) runs `masking.prune` and converts the result, so on its own it gives the same weights as method 1. In the run script, prune once with masking and convert that model instead, so methods 1 and 2 are measured with identical weights and the pruning and fine-tuning are not done twice:
+
+```python
+from src.methods import masking, snack
+
+masked = masking.prune(model, 0.9, loaders["train"], loaders["val"], FINETUNE_EPOCHS)
+snacked = snack.from_masked(masked.model)  # PrunedResult, same counts as `masked`
+```
+
+`from_masked` converts a copy made with `masking.make_permanent`, so `masked.model` keeps its masks and can still be timed as method 1. SNACK needs a CUDA GPU and the compiled kernel (`docs/snack-setup.md`) and runs in fp32 only.
+
 ## Tests
 
 `python -m pytest tests/test_interface.py` runs on a CPU in under a minute. It uses `checkpoints/FordA_transformer_seed<k>.pt` if present, otherwise it first trains a quick model on FordA (2 epochs, 64 samples per split). These fixtures are in `tests/conftest.py`, so the tests of each method can use them too (see `tests/test_masking.py`).

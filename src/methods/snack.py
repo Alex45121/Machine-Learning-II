@@ -2,6 +2,7 @@
 
     from src.methods import snack
     result = snack.prune(model, 0.9, loaders["train"], loaders["val"], FINETUNE_EPOCHS)
+    result = snack.from_masked(masked.model)  # masked = masking.prune(...), no new pruning
 
 SNACK uses exactly the same weights as method 1 (masking): the proposal compares the two
 to see what storing only the non-zeros buys. So `prune` lets the masking method prune and
@@ -26,6 +27,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from src.interface import PrunedResult, check_prune_args, sparsity_from_counts
+from src.methods import masking
 from src.models import count_params, prunable_linears
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,13 +113,20 @@ def prune(
 ) -> PrunedResult:
     """Prune and fine-tune with the masking method, then convert the layers to SNACK."""
     check_prune_args(sparsity, finetune_epochs)
-    dense_params = count_params(model, only_prunable=True)  # count before changing the model
     _snack_class()  # fail early, before fine-tuning, if there is no GPU or no SNACK
-
-    from src.methods import masking  # method 1 (Nikita)
-
     masked = masking.prune(model, sparsity, train_loader, val_loader, finetune_epochs)
-    snack_model = convert_to_snack(masked.model)
+    return from_masked(masked.model)
+
+
+def from_masked(masked_model: nn.Module) -> PrunedResult:
+    """Convert a model masked by method 1 to SNACK, without pruning or fine-tuning again.
+
+    Converts a copy with the masks made permanent, so `masked_model` keeps its masks and
+    methods 1 and 2 can be measured with identical weights.
+    """
+    # Masking does not shrink layers, so this equals the count of the unpruned model.
+    dense_params = count_params(masked_model, only_prunable=True)
+    snack_model = convert_to_snack(masking.make_permanent(masked_model))
 
     nonzero_params = count_nonzero_snack(snack_model)
     return PrunedResult(
