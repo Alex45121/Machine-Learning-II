@@ -104,12 +104,17 @@ def train_epoch(
 
 
 @torch.no_grad()
-def evaluate(model: nn.Module, loader, device: torch.device) -> dict[str, float]:
-    """Accuracy and mean cross-entropy loss of `model` on every batch of `loader`."""
+def evaluate(
+    model: nn.Module, loader, device: torch.device, dtype: torch.dtype = torch.float32
+) -> dict[str, float]:
+    """Accuracy and mean cross-entropy loss of `model` on every batch of `loader`.
+
+    The inputs are cast to `dtype`, e.g. torch.float16 for a model that runs in fp16.
+    """
     model.eval()
     correct, total, loss_sum = 0, 0, 0.0
     for x, y in loader:
-        x, y = x.to(device), y.to(device)
+        x, y = x.to(device, dtype), y.to(device)
         logits = model(x)
         loss_sum += nn.functional.cross_entropy(logits, y, reduction="sum").item()
         correct += (logits.argmax(1) == y).sum().item()
