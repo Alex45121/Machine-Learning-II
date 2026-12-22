@@ -1,0 +1,106 @@
+# Interface for the pruning methods (task 5)
+
+Nick, 17 Dec 2026. Code: `src/interface.py`, example method `src/methods/no_pruning.py`, tests in `tests/test_interface.py`.
+
+All five methods start from the same checkpoints, prune the same layers, get the same fine-tuning budget and write results in the same format. This file says how. If a method cannot follow a rule, tell the group before working around it, because then its numbers are no longer comparable.
+
+## Input: the trained checkpoint
+
+`src/train.py` saves the epoch with the best validation accuracy as `checkpoints/<dataset>_<model>_seed<k>.pt` (gitignored, so copy them from whoever trained them). The file holds the model config, the weights, and `dataset`, `seed` and `epoch`.
+
+```python
+from src.interface import checkpoint_paths
+from src.models import load_checkpoint
+
+for seed, path in checkpoint_paths("FordA", "transformer").items():  # {0: ..., 1: ..., 2: ...}
+    model, ckpt = load_checkpoint(path)  # model on the CPU; call model.to(device) yourself
+```
+
+The data comes from `load_dataset(name, pad_to_multiple=ckpt["config"]["patch_len"])` with the default validation split, so every method sees the same train, val and test sets as the baseline.
+
+## The method plug
+
+Every method is one function in its own file in `src/methods/`, with this signature (`PruneMethod` in `src/interface.py`):
+
+```python
+def prune(model, sparsity, train_loader, val_loader, finetune_epochs) -> PrunedResult:
+```
+
+- `sparsity` is 0.5, 0.75 or 0.9: the fraction of weights removed from the layers in `prunable_linears(model)`. Every method must use `prunable_linears`, so all of them prune the same layers. `embed` and `head` stay dense.
+- `finetune_epochs` is the fine-tuning budget after pruning. The runner passes `FINETUNE_EPOCHS` (10, to be confirmed by the group) to every method, so no method gets more training than another.
+- `val_loader` is for choosing things during fine-tuning (for example the best epoch). Never use the test set inside a method.
+- Call `check_prune_args(sparsity, finetune_epochs)` first; it rejects values outside the plan.
+
+## Output: PrunedResult
+
+| Field | Meaning |
+|---|---|
+| `model` | the pruned model, called as `model(x) -> logits` like before |
+| `actual_sparsity` | the fraction of prunable weights actually removed |
+| `precision` | `"fp32"` or `"fp16"`, the precision the model runs in |
+| `nonzero_params` | non-zero weights left in the prunable layers |
+
+Both counts are over the weights (not biases) of `prunable_linears` of the model before pruning:
+
+```python
+dense = count_params(model, only_prunable=True)            # before pruning
+...
+nonzero = count_nonzero_weights(pruned_model)              # after pruning
+actual = sparsity_from_counts(nonzero, dense)
+```
+
+The denominator is taken before pruning because removing neurons shrinks layers and removing layers deletes blocks; counting the pruned model alone would give a smaller total. `count_nonzero_weights` works for masked, shrunk and removed `nn.Linear` layers. SNACK replaces `nn.Linear` by its own module, so that method counts its own non-zero weights.
+
+`actual_sparsity` can differ from the target: removing whole neurons or blocks rarely lands exactly on 0.75, and 2:4 cannot go above 0.5. Report what was reached.
+
+## Runs
+
+One run = one method x one sparsity x one checkpoint (seed). Use every seed that has a checkpoint (now 3 per dataset and model). Seeds alone move FordA test accuracy by about 2 points, so compare each pruned model with its own unpruned seed and report the mean and spread over seeds.
+
+`src/methods/no_pruning.py` gives the unpruned reference rows (target sparsity 0). Copy that file to start a new method.
+
+## Accuracy
+
+Accuracy always means test accuracy, measured once on the final pruned model. Validation is only used during training and fine-tuning.
+
+## Results format
+
+One CSV row per measurement. A run measured at batch sizes 1, 32 and 256 gives three rows.
+
+| Column | Meaning |
+|---|---|
+| `dataset`, `model`, `method` | e.g. `FordA`, `transformer`, `no_pruning` (method: lowercase, digits, `_`) |
+| `target_sparsity` | 0, 0.5, 0.75 or 0.9 |
+| `actual_sparsity`, `nonzero_params` | from `PrunedResult` |
+| `seed` | seed of the checkpoint |
+| `precision` | `fp32` or `fp16` |
+| `device` | `cpu` or `cuda` |
+| `batch_size` | batch size of this measurement |
+| `test_accuracy` | between 0 and 1 |
+| `latency_ms_median`, `latency_ms_iqr` | per batch, over the timed repeats |
+| `energy_j_per_inference` | joules per sample, from NVML |
+| `peak_memory_mb` | peak memory during inference |
+| `flops` | FLOPs of one forward pass of one sample |
+| `gpu_clock_mhz`, `gpu_temp_c` | read during the measurement, so a slow run can be explained later |
+| `timestamp` | ISO 8601, e.g. `2026-12-17T14:03:00` |
+| `git_commit` | commit hash of the code that ran |
+
+`energy_j_per_inference`, `gpu_clock_mhz` and `gpu_temp_c` may only be empty when `device` is `cpu`. With `cuda` they are required.
+
+Write rows with `append_row(path, row)`. It checks the row with `validate_row` (exactly these columns, values in range) and stops with a message that lists every problem.
+
+## Where results go
+
+```python
+path = results_path("FordA", "transformer", "no_pruning", quick=False)
+# results/raw/FordA_transformer_no_pruning.csv
+```
+
+- `results/raw/<dataset>_<model>_<method>.csv`: real measurements from the timing laptop.
+- `results/quick/<dataset>_<model>_<method>.csv`: quick-mode and CPU runs, for testing the pipeline. `append_row` refuses CPU rows in `results/raw/`, so the two never mix.
+
+One file per method means nobody edits the same file, so there are no merge conflicts.
+
+## Tests
+
+`python -m pytest tests/test_interface.py` runs on a CPU in under a minute. It uses `checkpoints/FordA_transformer_seed<k>.pt` if present, otherwise it first trains a quick model on FordA (2 epochs, 64 samples per split).
