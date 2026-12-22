@@ -11,7 +11,7 @@ import torch.nn.utils.prune as tprune
 if not torch.cuda.is_available():
     pytest.skip("SNACK needs a CUDA GPU", allow_module_level=True)
 
-from src.methods import snack  # noqa: E402
+from src.methods import masking, snack  # noqa: E402
 
 try:
     snack._snack_class()
@@ -34,3 +34,17 @@ def test_linear_to_snack_matches_masked_layer(batch_shape, hook):
     assert out.shape == ref.shape
     assert torch.allclose(ref, out, rtol=1e-4, atol=1e-4), (ref - out).abs().max()
     assert int(torch.count_nonzero(s.values)) == int(torch.count_nonzero(layer.weight))
+
+
+def test_snack_model_matches_masked_model(model, loaders):
+    masked = masking.prune(model.cuda(), 0.9, loaders["train"], loaders["val"], finetune_epochs=0)
+    snacked = snack.from_masked(masked.model)
+    x, _ = next(iter(loaders["test"]))
+    x = x.cuda()
+    with torch.no_grad():
+        ref, out = masked.model(x), snacked.model(x)
+    assert out.shape == ref.shape
+    assert torch.allclose(ref, out, rtol=1e-4, atol=1e-4), (ref - out).abs().max()
+    assert snacked.nonzero_params == masked.nonzero_params
+    assert snacked.actual_sparsity == masked.actual_sparsity
+    assert masking.masked_layers(masked.model), "from_masked must not remove the masks"
