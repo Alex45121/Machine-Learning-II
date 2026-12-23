@@ -1,5 +1,6 @@
 """Tests for src/measure.py. All run on the CPU; the GPU tests skip without CUDA."""
 
+import os
 import sys
 import time
 import types
@@ -114,12 +115,25 @@ def test_timing_stops_at_the_budget_on_slow_models(monkeypatch) -> None:
             return x
 
     monkeypatch.setitem(measure_mod.TIME_BUDGET_SECONDS, "cpu", 0.05)
-    monkeypatch.setattr(measure_mod, "WARMUP_SECONDS", 0.01)
     forward = measure_mod._forward_fn(Slow(), torch.randn(1, 4), torch.device("cpu"))
     times = measure_mod._timed_calls(forward, 0.05)
 
     assert len(times) == measure_mod.MIN_TIMED_CALLS
     assert all(t >= 15 for t in times)
+
+
+def test_warm_up_needs_both_the_calls_and_the_time(monkeypatch) -> None:
+    monkeypatch.setattr(measure_mod, "WARMUP_CALLS", 5)
+    fast = measure_mod._warm_up(lambda: 0.0, min_seconds=0.05)
+    assert fast > 5  # 5 instant calls are not enough: it keeps going until 0.05 s
+
+    def slow() -> float:
+        time.sleep(0.02)
+        return 20.0
+
+    monkeypatch.setattr(measure_mod, "WARMUP_CALLS", 50)
+    monkeypatch.setattr(measure_mod, "WARMUP_MAX_SECONDS", 0.05)
+    assert measure_mod._warm_up(slow, min_seconds=1.0) == 5  # capped, after the minimum 5
 
 
 def fake_pynvml(counter_steps: list[int]) -> types.ModuleType:
@@ -188,6 +202,9 @@ def test_measure_on_the_gpu_fills_every_column() -> None:
 @pytest.mark.skipif(
     torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8,
     reason="2:4 sparsity needs compute capability 8.0+",
+)
+@pytest.mark.skipif(
+    os.name == "nt", reason="2:4 does not run in native Windows PyTorch; run it in WSL2"
 )
 def test_2to4_layers_count_half_their_weights() -> None:
     from torch.sparse import SparseSemiStructuredTensor, to_sparse_semi_structured

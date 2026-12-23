@@ -12,7 +12,8 @@ How each column is measured (the reasons are in docs/benchmark.md):
 
 - latency: one forward pass at a time, each timed with CUDA events (perf_counter on the
   CPU) and synchronised, so a number is the time from calling the model to having the
-  output. Warm-up first, then up to TIMED_CALLS timed calls within a time budget.
+  output. Warm-up first (at least 50 calls and 1 s on the GPU, so the clock has ramped
+  up), then up to TIMED_CALLS timed calls within a time budget.
   Median and IQR (Q3 - Q1) in ms per batch.
 - energy: a separate loop of forward passes that lasts at least ENERGY_SECONDS, read from
   the NVML energy counter, in joules per sample. Total board energy, idle power included.
@@ -48,8 +49,11 @@ MEASURE_COLUMNS: tuple[str, ...] = (
 
 # Latency. A call stops the timing loop when TIMED_CALLS are done, or when the budget is
 # used up and at least MIN_TIMED_CALLS are done, so slow CPU runs (quick mode) stay short.
+# Warm-up runs until both WARMUP_CALLS and WARMUP_SECONDS are reached (the GPU clock needs
+# about a second under load to ramp up), but never longer than WARMUP_MAX_SECONDS.
 WARMUP_CALLS = 50
-WARMUP_SECONDS = 0.5  # warm-up also stops early after this, once 5 calls are done
+WARMUP_SECONDS = {"cuda": 1.0, "cpu": 0.2}
+WARMUP_MAX_SECONDS = 5.0
 TIMED_CALLS = 200
 MIN_TIMED_CALLS = 10
 TIME_BUDGET_SECONDS = {"cuda": 5.0, "cpu": 1.0}
@@ -66,7 +70,7 @@ def measure(model: nn.Module, x: torch.Tensor, device: torch.device) -> dict[str
     on_gpu = device.type == "cuda"
     with torch.no_grad():
         forward = _forward_fn(model, x, device)
-        _warm_up(forward)
+        _warm_up(forward, WARMUP_SECONDS[device.type])
         if on_gpu:
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
@@ -117,13 +121,20 @@ def _forward_fn(model: nn.Module, x: torch.Tensor, device: torch.device) -> Call
     return forward_cpu
 
 
-def _warm_up(forward: Callable[[], float]) -> None:
-    """Up to WARMUP_CALLS calls, stopping after WARMUP_SECONDS once 5 calls are done."""
-    t0 = time.perf_counter()
-    for i in range(WARMUP_CALLS):
+def _warm_up(forward: Callable[[], float], min_seconds: float) -> int:
+    """Run until WARMUP_CALLS calls and `min_seconds` are both reached. Returns the calls.
+
+    A slow model stops after WARMUP_MAX_SECONDS, once it has done at least 5 calls.
+    """
+    calls, t0 = 0, time.perf_counter()
+    while True:
         forward()
-        if i >= 4 and time.perf_counter() - t0 > WARMUP_SECONDS:
-            break
+        calls += 1
+        elapsed = time.perf_counter() - t0
+        if calls >= WARMUP_CALLS and elapsed >= min_seconds:
+            return calls
+        if calls >= 5 and elapsed >= WARMUP_MAX_SECONDS:
+            return calls
 
 
 def _timed_calls(forward: Callable[[], float], budget_s: float) -> list[float]:
