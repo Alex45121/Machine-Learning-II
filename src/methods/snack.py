@@ -89,6 +89,12 @@ def linear_to_snack(layer: nn.Linear, device: str = "cuda") -> nn.Module:
             device=device,
         )
         snack.bias.copy_(bias)  # SNACK starts with a random bias, not the layer's
+    if snack.values.numel() == 0:
+        # Global masking can remove every weight of a layer, and SNACK's kernel fails on an
+        # empty one. Store a single 0 instead: the output is then exactly the bias.
+        snack.indices_a = nn.Parameter(snack.indices_a.new_zeros(1), requires_grad=False)
+        snack.indices_b = nn.Parameter(snack.indices_b.new_zeros(1), requires_grad=False)
+        snack.values = nn.Parameter(snack.values.new_zeros(1))
     # SNACK recasts its indices to uint16 on every forward; do it once so timing is fair.
     snack.indices_a = nn.Parameter(snack.indices_a.to(torch.uint16), requires_grad=False)
     snack.indices_b = nn.Parameter(snack.indices_b.to(torch.uint16), requires_grad=False)
