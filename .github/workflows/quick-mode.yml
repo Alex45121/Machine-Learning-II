@@ -1,0 +1,38 @@
+# Runs quick mode on every pull request. The check is red if any combination fails.
+# GitHub's machines have no GPU, so this does not test SNACK or the energy readings.
+name: Quick mode
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency: # a new push to the same pull request stops the older run
+  group: quick-mode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick-mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install PyTorch (CPU) and the project's packages
+        run: |
+          # same torch version as scripts/setup_wsl2.sh
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Keep the FordA dataset between runs
+        uses: actions/cache@v6
+        with:
+          path: data/FordA
+          key: FordA-${{ hashFiles('src/data.py') }}
+      - name: Run quick mode
+        run: python -m src.run --quick
+      - name: Show the full log with tracebacks
+        if: failure()
+        run: cat results/quick/run_*.log
