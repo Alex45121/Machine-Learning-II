@@ -36,6 +36,16 @@ def test_linear_to_snack_matches_masked_layer(batch_shape, hook):
     assert int(torch.count_nonzero(s.values)) == int(torch.count_nonzero(layer.weight))
 
 
+def test_layer_without_weights_gives_its_bias():
+    layer = nn.Linear(256, 128).cuda()
+    nn.init.zeros_(layer.weight)  # what global masking can do to a whole layer
+    s = snack.linear_to_snack(layer)
+    x = torch.randn(8, 16, 256, device="cuda")
+    with torch.no_grad():
+        assert torch.equal(s(x), layer(x))
+    assert int(torch.count_nonzero(s.values)) == 0
+
+
 def test_snack_model_matches_masked_model(model, loaders):
     masked = masking.prune(model.cuda(), 0.9, loaders["train"], loaders["val"], finetune_epochs=0)
     snacked = snack.from_masked(masked.model)

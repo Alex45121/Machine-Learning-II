@@ -5,12 +5,17 @@
 1. PowerShell as administrator: `wsl --install`, then restart.
 2. Open Ubuntu from the Start menu and choose a username and password.
 3. Check the GPU: `nvidia-smi` (do not install an NVIDIA driver inside Ubuntu).
-4. Install Python and packages:
+4. Clone this repo in your Linux home folder (not under `/mnt/c/`, that is slow) and run the setup script:
+   ```bash
+   cd ~
+   git clone https://github.com/Alex45121/Machine-Learning-II
+   bash Machine-Learning-II/scripts/setup_wsl2.sh
    ```
-   sudo apt update && sudo apt install -y python3-pip python3-venv
-   python3 -m venv ~/venv && source ~/venv/bin/activate
-   pip install torch nvidia-ml-py
-   ```
-5. Windows files are under `/mnt/c/`. Run `python scripts/check_laptop.py` from the repo.
+   It installs the compiler, PyTorch, `requirements.txt` and `nvcc`, compiles SNACK in `~/snack-snn`
+   and checks SNACK on the GPU. It downloads several GB. If it stops, fix what it says and run it again.
+5. In every new Ubuntu window: `cd ~/Machine-Learning-II && source .venv/bin/activate`.
+6. Check 2:4 sparsity and the energy readings with `python scripts/check_laptop.py`.
+
+Windows files are under `/mnt/c/`.
 
 Before every measurement session: laptop plugged in, highest power mode, nothing else running, no driver updates during the project.
