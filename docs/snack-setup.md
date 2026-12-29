@@ -1,5 +1,7 @@
 # Installing SNACK
 
+**On WSL2, use `bash scripts/setup_wsl2.sh`** ([setup_wsl2.md](setup_wsl2.md)): it does all the steps below.
+
 SNACK: https://github.com/JafarBadour/snack-snn (Badour, van Keulen, Mocanu, NeurIPS 2026).
 It is not on pip: you clone it and compile its CUDA kernel yourself.
 Clone it next to this repo, so `--snack-repo ../snack-snn` works, and check out the commit we tested:
@@ -88,7 +90,8 @@ cd snack-snn
 pip install -e sparse/mult --no-build-isolation
 ```
 
-**Linux / WSL2** (not tested yet): needs the CUDA toolkit (`nvcc`) inside Linux/WSL, no Visual Studio.
+**Linux / WSL2**: `scripts/setup_wsl2.sh` does this, with `nvcc` from pip (`cuda-toolkit[nvcc]`), so there is
+no separate CUDA install. By hand, with your own CUDA toolkit:
 
 ```bash
 pip install ninja

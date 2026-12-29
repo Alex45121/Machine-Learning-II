@@ -75,6 +75,9 @@ Windows the 2:4 test fails. Save the output as a file in `results/`, like Emma's
 
 ## Setup
 
+On WSL2, `bash scripts/setup_wsl2.sh` does everything below, including SNACK
+(see [docs/setup_wsl2.md](docs/setup_wsl2.md)). By hand:
+
 1. Python 3.10–3.12 is safest (CUDA extensions such as SNACK lag behind new Python versions).
 2. Create an environment:
    ```bash
