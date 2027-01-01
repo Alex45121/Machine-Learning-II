@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHECKPOINT_DIR = ROOT / "checkpoints"
 RAW_RESULTS_DIR = ROOT / "results" / "raw"
 QUICK_RESULTS_DIR = ROOT / "results" / "quick"
+EXPLAIN_RESULTS_DIR = ROOT / "results" / "explain"
 
 TARGET_SPARSITIES: tuple[float, ...] = (0.5, 0.75, 0.9)
 FINETUNE_EPOCHS = 10  # default, to be confirmed by the group
@@ -150,6 +151,11 @@ def results_path(dataset: str, model: str, method: str, quick: bool) -> Path:
     return folder / f"{dataset}_{model}_{method}.csv"
 
 
+def explain_path(dataset: str, model: str, method: str, folder: str | Path) -> Path:
+    """<folder>/<dataset>_<model>_<method>.csv, the explanation rows of one method."""
+    return Path(folder) / results_path(dataset, model, method, quick=True).name
+
+
 def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -208,12 +214,40 @@ COLUMN_RULES: dict[str, tuple[Callable[[object], bool], str]] = {
 RESULT_COLUMNS: tuple[str, ...] = tuple(COLUMN_RULES)
 
 
-def row_errors(row: Mapping[str, object]) -> list[str]:
-    """Everything wrong with a result row, as readable messages; empty if the row is fine."""
-    missing = [c for c in RESULT_COLUMNS if c not in row]
-    extra = [c for c in row if c not in COLUMN_RULES]
+def _in_unit_interval(value: object) -> bool:
+    return _is_number(value) and 0.0 <= value <= 1.0
+
+
+# The explanation rows of src/explain.py: one row per model, see docs/interface.md.
+_SHARED_COLUMNS = ("dataset", "model", "method", "target_sparsity", "actual_sparsity", "seed")
+EXPLAIN_COLUMN_RULES: dict[str, tuple[Callable[[object], bool], str]] = {
+    **{column: COLUMN_RULES[column] for column in _SHARED_COLUMNS},
+    "n_samples": (lambda v: _is_count(v) and v > 0, "a positive int"),
+    "spearman_mean": (lambda v: _is_number(v) and -1.0 <= v <= 1.0, "a number in [-1, 1]"),
+    "spearman_std": (lambda v: _is_number(v) and v >= 0, "a non-negative number"),
+    "top10_overlap_mean": (_in_unit_interval, "a number in [0, 1]"),
+    "top10_overlap_std": (lambda v: _is_number(v) and v >= 0, "a non-negative number"),
+    "deletion_auc": (_in_unit_interval, "a number in [0, 1]"),
+    "deletion_auc_random": (_in_unit_interval, "a number in [0, 1]"),
+    "subset_accuracy": (_in_unit_interval, "a number in [0, 1]"),
+    "timestamp": COLUMN_RULES["timestamp"],
+    "git_commit": COLUMN_RULES["git_commit"],
+}
+EXPLAIN_COLUMNS: tuple[str, ...] = tuple(EXPLAIN_COLUMN_RULES)
+
+
+def row_errors(
+    row: Mapping[str, object],
+    rules: Mapping[str, tuple[Callable[[object], bool], str]] = COLUMN_RULES,
+) -> list[str]:
+    """Everything wrong with a row, as readable messages; empty if the row is fine.
+
+    `rules` is COLUMN_RULES for result rows or EXPLAIN_COLUMN_RULES for explanation rows.
+    """
+    missing = [c for c in rules if c not in row]
+    extra = [c for c in row if c not in rules]
     errors = [f"missing column {c!r}" for c in missing] + [f"unknown column {c!r}" for c in extra]
-    for column, (check, description) in COLUMN_RULES.items():
+    for column, (check, description) in rules.items():
         if column in missing:
             continue
         value = row[column]
@@ -225,9 +259,12 @@ def row_errors(row: Mapping[str, object]) -> list[str]:
     return errors
 
 
-def validate_row(row: Mapping[str, object]) -> None:
-    """Raise ValueError listing every problem if `row` does not follow RESULT_COLUMNS."""
-    errors = row_errors(row)
+def validate_row(
+    row: Mapping[str, object],
+    rules: Mapping[str, tuple[Callable[[object], bool], str]] = COLUMN_RULES,
+) -> None:
+    """Raise ValueError listing every problem if `row` does not follow `rules`."""
+    errors = row_errors(row, rules)
     if errors:
         raise ValueError("invalid result row: " + "; ".join(errors))
 
@@ -241,23 +278,33 @@ def append_row(path: str | Path, row: Mapping[str, object]) -> Path:
     path = Path(path)
     if row["device"] == "cpu" and path.resolve().parent == RAW_RESULTS_DIR.resolve():
         raise ValueError(f"CPU results go to {QUICK_RESULTS_DIR}, not {RAW_RESULTS_DIR}")
+    return _write_row(path, row, RESULT_COLUMNS)
+
+
+def append_explain_row(path: str | Path, row: Mapping[str, object]) -> Path:
+    """Validate an explanation row against EXPLAIN_COLUMN_RULES and append it to `path`."""
+    validate_row(row, EXPLAIN_COLUMN_RULES)
+    return _write_row(Path(path), row, EXPLAIN_COLUMNS)
+
+
+def _write_row(path: Path, row: Mapping[str, object], columns: tuple[str, ...]) -> Path:
     is_new = not path.exists() or path.stat().st_size == 0
     if not is_new:
-        _check_header(path)
+        _check_header(path, columns)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=RESULT_COLUMNS)
+        writer = csv.DictWriter(f, fieldnames=columns)
         if is_new:
             writer.writeheader()
         writer.writerow(row)
     return path
 
 
-def _check_header(path: Path) -> None:
+def _check_header(path: Path, columns: tuple[str, ...]) -> None:
     with path.open(newline="") as f:
         header = tuple(next(csv.reader(f), ()))
-    if header != RESULT_COLUMNS:
+    if header != columns:
         raise ValueError(
-            f"{path} has different columns than RESULT_COLUMNS; "
+            f"{path} has different columns than this row; "
             "write to a new file instead of mixing formats"
         )
