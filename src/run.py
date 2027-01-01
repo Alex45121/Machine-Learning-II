@@ -9,8 +9,9 @@ Rows go to results/raw/, or results/quick/ for --quick and CPU runs (or --out), 
 log file run_<time>.log next to them. Combinations already in the CSV are skipped, so an
 interrupted run is resumed by starting it again. The pruned models that other methods
 derive from are saved in models/ in the same folder. With --save-models (always on in the
-presets) every pruned model is also saved as a dense fp32 copy in dense_models/, for
-src/explain.py. Rules: docs/interface.md.
+presets) every pruned model is also saved as a dense fp32 copy in dense_models/, and with
+--explain (also on in the presets) src/explain.py explains them at the end, with its rows
+in explain/ in the same folder. Rules: docs/interface.md.
 """
 
 from __future__ import annotations
@@ -85,10 +86,11 @@ DEFAULTS: dict[str, tuple | bool | None] = {
     "sparsities": TARGET_SPARSITIES,
     "seeds": None,  # every seed with a checkpoint
     "save_models": False,
+    "explain": False,
 }
 PRESETS: dict[str, dict[str, tuple | bool]] = {
-    "run1": {"seeds": (0,), "save_models": True},
-    "run2": {"datasets": DATASETS, "save_models": True},
+    "run1": {"seeds": (0,), "save_models": True, "explain": True},
+    "run2": {"datasets": DATASETS, "save_models": True, "explain": True},
 }
 DENSE_MODELS = "dense_models"  # folder next to the CSVs, read by src/explain.py
 BATCH_SIZES: tuple[int, ...] = (1, 32, 256)
@@ -100,6 +102,7 @@ TRAIN_BATCH_SIZE: int = train_args([]).batch_size
 PRECISION_DTYPES: dict[str, torch.dtype] = {"fp32": torch.float32, "fp16": torch.float16}
 
 log = logging.getLogger("src.run")
+SRC_LOG = logging.getLogger("src")  # parent of the run and explain loggers
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,7 @@ class Loaded:
 class Summary:
     done: int = 0
     skipped: list[tuple[Job | str, str]] = field(default_factory=list)  # (job, reason)
-    failed: list[Job] = field(default_factory=list)
+    failed: list[Job | str] = field(default_factory=list)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -165,6 +168,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         default=None,
         help="save every pruned model as dense fp32 for src/explain.py (on in the presets)",
+    )
+    p.add_argument(
+        "--explain",
+        action="store_true",
+        default=None,
+        help="explain the saved models with src/explain.py at the end (on in the presets)",
     )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
     p.add_argument("--out", help="folder for CSVs, log and models (default: see above)")
@@ -199,6 +208,8 @@ def run(args: argparse.Namespace) -> Summary:
         summary = Summary()
         plan = make_plan(args, settings, summary)
         run_plan(plan, settings, summary)
+        if args.explain:
+            explain_saved_models(args, settings, summary)
         log_summary(summary, log_path)
         return summary
     finally:
@@ -219,6 +230,35 @@ def make_plan(
             for seed, path in checkpoints.items():
                 plan[path] = jobs_for(dataset, model, seed, methods, args.sparsities)
     return plan
+
+
+def explain_saved_models(args: argparse.Namespace, settings: Settings, summary: Summary) -> None:
+    """Run src/explain.py on the saved models of this run; rows go to <out>/explain/."""
+    from src import explain  # imported here because src.explain imports this module
+
+    out = settings.out_dir
+    argv = ["--run-dir", str(out), "--out", str(out / "explain"), "--plot", *selection_argv(args)]
+    methods = [m for m in args.methods if m != REFERENCE]
+    if methods:
+        argv += ["--methods", *methods]
+    if settings.quick:
+        argv.append("--quick")
+    log.info("explaining the saved models")
+    try:
+        explain.explain_models(explain.parse_args(argv))
+    except Exception as e:  # noqa: BLE001  the pruning results are kept either way
+        log.error("FAILED explanations: %s: %s", type(e).__name__, e)
+        log.debug("traceback for the explanations", exc_info=True)
+        summary.failed.append("explanations")
+
+
+def selection_argv(args: argparse.Namespace) -> list[str]:
+    """The --datasets, --models, --sparsities and --seeds of `args` as command-line options."""
+    argv = ["--datasets", *args.datasets, "--models", *args.models]
+    argv += ["--sparsities", *map(str, args.sparsities)]
+    if args.seeds:
+        argv += ["--seeds", *map(str, args.seeds)]
+    return argv
 
 
 def selected_methods(names: list[str]) -> list[str]:
@@ -459,7 +499,10 @@ def git_commit() -> str:
 
 
 def start_log(out_dir: Path) -> Path:
-    """Log to the console and to out_dir/run_<time>.log (the file also gets tracebacks)."""
+    """Log to the console and to out_dir/run_<time>.log (the file also gets tracebacks).
+
+    The handlers sit on the "src" logger, so the log of src/explain.py lands there too.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"run_{datetime.now():%Y-%m-%d_%H%M%S}.log"
     to_file = logging.FileHandler(path, encoding="utf-8")
@@ -468,15 +511,15 @@ def start_log(out_dir: Path) -> Path:
     to_console.setLevel(logging.INFO)
     for handler in (to_file, to_console):
         handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
-        log.addHandler(handler)
-    log.setLevel(logging.DEBUG)
+        SRC_LOG.addHandler(handler)
+    SRC_LOG.setLevel(logging.DEBUG)
     return path
 
 
 def stop_log() -> None:
-    for handler in list(log.handlers):
+    for handler in list(SRC_LOG.handlers):
         handler.close()
-        log.removeHandler(handler)
+        SRC_LOG.removeHandler(handler)
 
 
 def log_summary(summary: Summary, log_path: Path) -> None:

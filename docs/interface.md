@@ -132,6 +132,7 @@ python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose y
 - Pruning and fine-tuning are seeded per combination, so a rerun gives the same model.
 - Methods are listed in `METHODS` in `src/run.py`. Adding one is one line, e.g. `"two_four": Method(two_four.prune, needs_gpu=True)`. Methods with `needs_gpu` are skipped on the CPU and in `--quick` mode. If a method returns `precision="fp16"`, the inputs are cast to fp16 for evaluation and measuring.
 - `--save-models` (always on in `--preset run1` and `run2`): every pruned model, the unpruned one included, is also saved as a dense fp32 copy in `dense_models/` next to the CSVs, for the explanations below. SNACK saves the masked model it was converted from (same weights).
+- `--explain` (also always on in the presets): when the pruning runs are done, the saved models are explained (see Explanations below), with the rows and plots in `explain/` next to the CSVs and the output in the same log file. If the explanations fail, the pruning results are kept and the summary lists `explanations` as failed.
 - `derived_from`: SNACK does not prune itself. It converts the masked model of the masking run with the same dataset, model, seed and sparsity (`snack.from_masked`), so methods 1 and 2 have identical weights. The masked models are saved in `models/` next to the CSVs (gitignored); after a crash SNACK loads the saved model, and only prunes again if that file is missing.
 
 ### Measuring
@@ -153,7 +154,7 @@ python -m src.explain --run-dir results/raw --plot # the saved models of a real 
 python -m src.explain --methods masking --sparsities 0.9 --seeds 0 1
 ```
 
-It reads the models from `<run dir>/dense_models/`, so after Run 2 it runs on any computer without a GPU or the checkpoints: copy that folder. The files are whole pickled modules (removed blocks and shrunk layers have no fixed config), loaded with `torch.load(..., weights_only=False)`; only load files our own run script wrote. Rows go to `results/explain/` (`results/explain/quick/` for `--quick`, or `--out`). A model that is already in its CSV is skipped.
+`--preset run1` and `run2` already do this at the end of the run, on the same results folder, so nobody has to start it or copy models. By hand it reads the models from `<run dir>/dense_models/`, and it needs no GPU or checkpoints. The files are whole pickled modules (removed blocks and shrunk layers have no fixed config), loaded with `torch.load(..., weights_only=False)`; only load files our own run script wrote. Rows go to `results/explain/` (`results/explain/quick/` for `--quick`, or `--out`). A model that is already in its CSV is skipped.
 
 Choices (say so in the group if you want something else):
 

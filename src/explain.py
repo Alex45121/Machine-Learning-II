@@ -49,6 +49,7 @@ from src.run import (
     is_done,
     jobs_for,
     saved_model_path,
+    selection_argv,
 )
 from src.run import parse_args as run_args
 from src.run import run as run_experiments
@@ -293,9 +294,14 @@ def subset_for(dataset: str, model: nn.Module, n_series: int, cache: dict) -> Su
 
 
 def run(args: argparse.Namespace) -> tuple[int, int]:
-    """Explain every selected model; returns (done, skipped)."""
+    """Explain every selected model, after making the quick models for --quick."""
     if args.quick:
         make_quick_models(args)
+    return explain_models(args)
+
+
+def explain_models(args: argparse.Namespace) -> tuple[int, int]:
+    """Explain every selected model saved in args.run_dir; returns (done, skipped)."""
     s = Settings(
         run_dir=Path(args.run_dir),
         out_dir=Path(args.out),
@@ -330,12 +336,8 @@ def run(args: argparse.Namespace) -> tuple[int, int]:
 def make_quick_models(args: argparse.Namespace) -> None:
     """Run src.run --quick --save-models into the run folder; finished jobs are skipped."""
     argv = ["--quick", "--save-models", "--out", args.run_dir]
-    argv += ["--checkpoint-dir", args.checkpoint_dir]
-    argv += ["--datasets", *args.datasets, "--models", *args.models]
-    argv += ["--methods", *args.methods, "--sparsities", *map(str, args.sparsities)]
-    if args.seeds:
-        argv += ["--seeds", *map(str, args.seeds)]
-    run_experiments(run_args(argv))
+    argv += ["--checkpoint-dir", args.checkpoint_dir, "--methods", *args.methods]
+    run_experiments(run_args([*argv, *selection_argv(args)]))
 
 
 # --------------------------------------------------------------------------- plot
