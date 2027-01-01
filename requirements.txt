@@ -4,8 +4,10 @@ numpy
 nvidia-ml-py      # NVML power/energy readings (import pynvml)
 torch-pruning     # structured pruning (Luka)
 captum            # Integrated Gradients (Emma)
+matplotlib        # attribution plots for the poster
 fvcore            # FLOP counting
 aeon              # UCR/UEA dataset loading
 scikit-learn
+scipy             # Spearman correlation in src/explain.py
 pytest
 # SNACK: install steps go in README once Alexander has them working.
