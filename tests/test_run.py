@@ -18,19 +18,11 @@ import torch.nn as nn
 
 import src.run as run_mod
 from src.data import TimeSeriesDataset
-from src.interface import PrunedResult, checkpoint_name, count_nonzero_weights, validate_row
+from src.interface import PrunedResult, count_nonzero_weights, validate_row
 from src.methods import masking
 from src.run import Job, Method
 
 SPARSITY = 0.5
-
-
-@pytest.fixture
-def checkpoint_dir(checkpoint: Path, tmp_path: Path) -> Path:
-    folder = tmp_path / "checkpoints"
-    folder.mkdir()
-    shutil.copy(checkpoint, folder / checkpoint_name("FordA", "transformer", 0))
-    return folder
 
 
 @pytest.fixture
@@ -238,3 +230,11 @@ def test_fp16_method_is_evaluated_and_measured_in_fp16(
     (row,) = [row for row in written_rows if row["method"] == "half"]
     assert row["precision"] == "fp16"
     validate_row(row)
+
+
+@pytest.mark.parametrize(
+    ("argv", "save_models"),
+    [([], False), (["--preset", "run1"], True), (["--preset", "run2"], True)],
+)
+def test_presets_save_the_dense_models(argv: list[str], save_models: bool) -> None:
+    assert run_mod.parse_args(argv).save_models is save_models

@@ -4,6 +4,7 @@ Uses checkpoints/FordA_transformer_seed<k>.pt when it exists; otherwise a model 
 in quick mode on the CPU first (a few seconds, FordA is downloaded if it is not in data/).
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from src.data import TimeSeriesDataset, load_dataset, make_dataloaders, quick_subset
-from src.interface import checkpoint_paths
+from src.interface import checkpoint_name, checkpoint_paths
 from src.models import load_checkpoint
 from tests.helpers import train_quick
 
@@ -40,3 +41,12 @@ def model(checkpoint: Path) -> nn.Module:
 @pytest.fixture
 def loaders(forda: TimeSeriesDataset) -> dict[str, DataLoader]:
     return make_dataloaders(forda, batch_size=32)
+
+
+@pytest.fixture
+def checkpoint_dir(checkpoint: Path, tmp_path: Path) -> Path:
+    """A checkpoint folder with only the FordA Transformer of seed 0."""
+    folder = tmp_path / "checkpoints"
+    folder.mkdir()
+    shutil.copy(checkpoint, folder / checkpoint_name("FordA", "transformer", 0))
+    return folder

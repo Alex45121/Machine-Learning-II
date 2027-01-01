@@ -8,7 +8,9 @@
 Rows go to results/raw/, or results/quick/ for --quick and CPU runs (or --out), with a
 log file run_<time>.log next to them. Combinations already in the CSV are skipped, so an
 interrupted run is resumed by starting it again. The pruned models that other methods
-derive from are saved in models/ in the same folder. Rules: docs/interface.md.
+derive from are saved in models/ in the same folder. With --save-models (always on in the
+presets) every pruned model is also saved as a dense fp32 copy in dense_models/, for
+src/explain.py. Rules: docs/interface.md.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.sparse import SparseSemiStructuredTensor
 
 from src.data import DATASETS, TimeSeriesDataset, load_dataset, make_dataloaders, quick_subset
 from src.interface import (
@@ -75,17 +78,19 @@ METHODS: dict[str, Method] = {
 }
 REFERENCE = "no_pruning"  # always run, at sparsity 0
 
-DEFAULTS: dict[str, tuple | None] = {
+DEFAULTS: dict[str, tuple | bool | None] = {
     "datasets": ("FordA",),
     "models": MODEL_KINDS,
     "methods": tuple(METHODS),
     "sparsities": TARGET_SPARSITIES,
     "seeds": None,  # every seed with a checkpoint
+    "save_models": False,
 }
-PRESETS: dict[str, dict[str, tuple]] = {
-    "run1": {"seeds": (0,)},
-    "run2": {"datasets": DATASETS},
+PRESETS: dict[str, dict[str, tuple | bool]] = {
+    "run1": {"seeds": (0,), "save_models": True},
+    "run2": {"datasets": DATASETS, "save_models": True},
 }
+DENSE_MODELS = "dense_models"  # folder next to the CSVs, read by src/explain.py
 BATCH_SIZES: tuple[int, ...] = (1, 32, 256)
 QUICK_BATCH_SIZES: tuple[int, ...] = (32,)
 QUICK_SEEDS: tuple[int, ...] = (0,)
@@ -126,6 +131,7 @@ class Settings:
     finetune_epochs: int
     batch_sizes: tuple[int, ...]
     git_commit: str
+    save_models: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +160,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sparsities", nargs="+", type=float, choices=TARGET_SPARSITIES)
     p.add_argument("--seeds", nargs="+", type=int, help="default: every seed with a checkpoint")
     p.add_argument("--quick", action="store_true", help="tiny data, 1 epoch, CPU methods only")
+    p.add_argument(
+        "--save-models",
+        action="store_true",
+        default=None,
+        help="save every pruned model as dense fp32 for src/explain.py (on in the presets)",
+    )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
     p.add_argument("--out", help="folder for CSVs, log and models (default: see above)")
     p.add_argument("--checkpoint-dir", default=str(CHECKPOINT_DIR))
@@ -178,6 +190,7 @@ def run(args: argparse.Namespace) -> Summary:
         finetune_epochs=QUICK_FINETUNE_EPOCHS if args.quick else FINETUNE_EPOCHS,
         batch_sizes=QUICK_BATCH_SIZES if args.quick else BATCH_SIZES,
         git_commit=git_commit(),
+        save_models=args.save_models,
     )
     log_path = start_log(out_dir)
     try:
@@ -316,6 +329,8 @@ def run_job(job: Job, loaded: Loaded, settings: Settings) -> str | None:
     if is_done(csv_path, job):
         return "already in the results"
     result = pruned_result(job, loaded, settings)
+    if settings.save_models:
+        save_dense_model(job, result, loaded, settings)
     for row in result_rows(job, result, loaded.data, settings):
         append_row(csv_path, row)
     return None
@@ -353,9 +368,44 @@ def is_base(name: str) -> bool:
     return any(method.derived_from == name for method in METHODS.values())
 
 
-def saved_model_path(out_dir: Path, job: Job) -> Path:
+def saved_model_path(out_dir: Path, job: Job, folder: str = "models") -> Path:
     name = f"{job.dataset}_{job.model}_{job.method}_s{job.sparsity}_seed{job.seed}.pt"
-    return out_dir / "models" / name
+    return out_dir / folder / name
+
+
+def save_dense_model(job: Job, result: PrunedResult, loaded: Loaded, settings: Settings) -> Path:
+    """Save a dense fp32 copy of the pruned model in dense_models/, with its counts.
+
+    The whole module is saved, so shrunk layers and removed blocks come back as they are.
+    A derived method (SNACK) saves the model it was converted from: same weights, same
+    function, and layers that give input gradients.
+    """
+    model = result.model
+    method = METHODS[job.method]
+    if method.derived_from is not None:
+        model = pruned_result(replace(job, method=method.derived_from), loaded, settings).model
+    path = saved_model_path(settings.out_dir, job, DENSE_MODELS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    saved = {
+        "model": dense_copy(model),
+        "actual_sparsity": result.actual_sparsity,
+        "nonzero_params": result.nonzero_params,
+    }
+    torch.save(saved, path)
+    return path
+
+
+def dense_copy(model: nn.Module) -> nn.Module:
+    """An fp32 copy on the CPU with plain nn.Linear layers, giving the same outputs.
+
+    Masks are applied for good and 2:4 weights are stored dense again. SNACK layers are
+    not converted: save the masked model SNACK was made from instead.
+    """
+    dense = masking.make_permanent(model)  # a copy, also for a model without masks
+    for layer in dense.modules():
+        if isinstance(layer, nn.Linear) and isinstance(layer.weight, SparseSemiStructuredTensor):
+            layer.weight = nn.Parameter(layer.weight.to_dense())
+    return dense.float().cpu().eval()
 
 
 def prune(job: Job, loaded: Loaded, settings: Settings) -> PrunedResult:
