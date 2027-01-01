@@ -121,7 +121,7 @@ One file per method means nobody edits the same file, so there are no merge conf
 
 ```bash
 python -m src.run --quick            # CPU smoke test: FordA, both models, seed 0, a few minutes
-python -m src.run --preset run1      # pilot: FordA, both models, seed 0, 0.5/0.75/0.9, all methods
+python -m src.run --preset run1      # pilot: FordA, both models, seed 0, 0.5/0.75/0.9, all methods, width sweep
 python -m src.run --preset run2      # all datasets, sparsities and seeds
 python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose yourself
 ```
@@ -130,8 +130,11 @@ python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose y
 - `--quick`: 64 samples per split, 1 fine-tuning epoch, batch size 32, rows in `results/quick/`. Without checkpoints it first trains a quick model. CPU runs also write to `results/quick/`.
 - Resume: a combination that is already in its CSV is skipped, so start the same command again after a crash. A failing combination is logged with its traceback in `run_<time>.log` (next to the CSVs) and the run goes on; the summary at the end lists what was done, skipped and failed. The log starts with the settings and the git commit.
 - Pruning and fine-tuning are seeded per combination, so a rerun gives the same model.
-- Methods are listed in `METHODS` in `src/run.py`. Adding one is one line, e.g. `"two_four": Method(two_four.prune, needs_gpu=True)`. Methods with `needs_gpu` are skipped on the CPU and in `--quick` mode. If a method returns `precision="fp16"`, the inputs are cast to fp16 for evaluation and measuring.
+- Methods are listed in `METHODS` in `src/run.py`. Adding one is one line, e.g. `"neurons": Method(neurons.prune)`. `sparsities` limits a method to the targets it can reach (2:4: only 0.5). Methods with `needs_gpu` are skipped on the CPU and in `--quick` mode. If a method returns `precision="fp16"`, the inputs are cast to fp16 for evaluation and measuring.
 - `derived_from`: SNACK does not prune itself. It converts the masked model of the masking run with the same dataset, model, seed and sparsity (`snack.from_masked`), so methods 1 and 2 have identical weights. The masked models are saved in `models/` next to the CSVs (gitignored); after a crash SNACK loads the saved model, and only prunes again if that file is missing.
+
+- `no_pruning_fp16` is the unpruned model in fp16. It runs whenever 2:4 runs; compare the speed of 2:4 with these rows, because 2:4 runs in fp16 (`docs/two_four.md`).
+- `--preset run1` ends with the width sweep: single dense, SNACK and 2:4 layers of width 128 to 4096, in `width_sweep/` next to the CSVs. `--no-width-sweep` leaves it out.
 
 ### Measuring
 

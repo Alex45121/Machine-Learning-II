@@ -10,6 +10,7 @@ monkeypatch to test failures, derived methods and fp16.
 import copy
 import itertools
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -238,3 +239,32 @@ def test_fp16_method_is_evaluated_and_measured_in_fp16(
     (row,) = [row for row in written_rows if row["method"] == "half"]
     assert row["precision"] == "fp16"
     validate_row(row)
+
+
+def test_two_four_runs_once_with_its_fp16_reference() -> None:
+    methods = run_mod.selected_methods(["masking", "two_four"])
+    jobs = run_mod.jobs_for("FordA", "transformer", 0, methods, [0.5, 0.75, 0.9])
+
+    assert [(j.method, j.sparsity) for j in jobs] == [
+        ("no_pruning", 0.0),
+        ("no_pruning_fp16", 0.0),
+        ("masking", 0.5),
+        ("two_four", 0.5),
+        ("masking", 0.75),
+        ("masking", 0.9),
+    ]
+
+
+def test_methods_without_fp16_do_not_run_the_fp16_reference() -> None:
+    assert run_mod.selected_methods(["masking"]) == ["no_pruning", "masking"]
+
+
+def test_failing_width_sweep_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> list[str]:
+        raise RuntimeError("no GPU memory")
+
+    monkeypatch.setattr(run_mod.width_sweep, "sweep", broken)
+    settings = replace(cpu_settings(tmp_path), device=torch.device("cuda"))
+    summary = run_mod.Summary()
+    run_mod.run_width_sweep(settings, summary)
+    assert summary.failed == ["width sweep"]

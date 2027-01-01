@@ -5,9 +5,13 @@
 
 The model comes back unchanged, in fp32 and without fine-tuning. Its rows in the
 results (target_sparsity 0) are the unpruned baseline every method is compared with.
+`prune_fp16` is the same model in fp16: the baseline for 2:4, which only runs in fp16.
 """
 
 from __future__ import annotations
+
+import copy
+from dataclasses import replace
 
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -38,3 +42,16 @@ def prune(
         precision="fp32",
         nonzero_params=nonzero_params,
     )
+
+
+def prune_fp16(
+    model: nn.Module,
+    sparsity: float,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    finetune_epochs: int,
+) -> PrunedResult:
+    """An fp16 copy of `model`, without pruning or fine-tuning. `model` is not changed."""
+    # Counted on the fp32 model: a weight that rounds to 0 in fp16 was not pruned.
+    unpruned = prune(model, sparsity, train_loader, val_loader, finetune_epochs)
+    return replace(unpruned, model=copy.deepcopy(model).half(), precision="fp16")

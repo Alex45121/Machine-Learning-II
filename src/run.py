@@ -1,14 +1,15 @@
 """Run the experiments: dataset x model x seed x method x sparsity, one row per batch size.
 
     python -m src.run --quick                  # CPU smoke test, a few minutes
-    python -m src.run --preset run1            # pilot: FordA, all methods and sparsities, seed 0
+    python -m src.run --preset run1            # pilot: FordA, all methods, seed 0, width sweep
     python -m src.run --preset run2            # all datasets, sparsities and seeds
     python -m src.run --methods masking snack --sparsities 0.9 --seeds 0 1
 
 Rows go to results/raw/, or results/quick/ for --quick and CPU runs (or --out), with a
 log file run_<time>.log next to them. Combinations already in the CSV are skipped, so an
 interrupted run is resumed by starting it again. The pruned models that other methods
-derive from are saved in models/ in the same folder. Rules: docs/interface.md.
+derive from are saved in models/ in the same folder. --preset run1 and --width-sweep also
+time single layers of several widths (src/width_sweep.py). Rules: docs/interface.md.
 """
 
 from __future__ import annotations
@@ -42,8 +43,9 @@ from src.interface import (
     checkpoint_paths,
     results_path,
 )
+from src import width_sweep
 from src.measure import measure
-from src.methods import layers, masking, neurons, no_pruning, snack
+from src.methods import layers, masking, neurons, no_pruning, snack, two_four
 from src.models import MODEL_KINDS, load_checkpoint
 from src.train import evaluate, pick_device, set_seed, train
 from src.train import parse_args as train_args
@@ -57,33 +59,45 @@ class Method:
 
     A method with `derived_from` does not prune itself: `derive` converts the pruned model
     of that method (same dataset, model, seed and sparsity), so both have the same weights.
+    `sparsities` are the targets the method can reach; the others are left out of the plan.
+    `reference` is an extra unpruned baseline that runs whenever this method does.
     """
 
     prune: PruneMethod
     needs_gpu: bool = False
     derived_from: str | None = None
     derive: Callable[[nn.Module], PrunedResult] | None = None
+    sparsities: tuple[float, ...] = TARGET_SPARSITIES
+    reference: str | None = None
 
 
 # A method that others derive from must come before them.
 METHODS: dict[str, Method] = {
-    "no_pruning": Method(no_pruning.prune),
+    "no_pruning": Method(no_pruning.prune, sparsities=(0.0,)),
+    "no_pruning_fp16": Method(no_pruning.prune_fp16, needs_gpu=True, sparsities=(0.0,)),
     "masking": Method(masking.prune),
     "snack": Method(snack.prune, needs_gpu=True, derived_from="masking", derive=snack.from_masked),
+    "two_four": Method(
+        two_four.prune,
+        needs_gpu=True,
+        sparsities=(two_four.SPARSITY,),
+        reference="no_pruning_fp16",
+    ),
     "neurons": Method(neurons.prune),
     "layers": Method(layers.prune),
 }
 REFERENCE = "no_pruning"  # always run, at sparsity 0
 
-DEFAULTS: dict[str, tuple | None] = {
+DEFAULTS: dict[str, tuple | bool | None] = {
     "datasets": ("FordA",),
     "models": MODEL_KINDS,
     "methods": tuple(METHODS),
     "sparsities": TARGET_SPARSITIES,
     "seeds": None,  # every seed with a checkpoint
+    "width_sweep": False,
 }
-PRESETS: dict[str, dict[str, tuple]] = {
-    "run1": {"seeds": (0,)},
+PRESETS: dict[str, dict[str, tuple | bool]] = {
+    "run1": {"seeds": (0,), "width_sweep": True},
     "run2": {"datasets": DATASETS},
 }
 BATCH_SIZES: tuple[int, ...] = (1, 32, 256)
@@ -140,7 +154,7 @@ class Loaded:
 class Summary:
     done: int = 0
     skipped: list[tuple[Job | str, str]] = field(default_factory=list)  # (job, reason)
-    failed: list[Job] = field(default_factory=list)
+    failed: list[Job | str] = field(default_factory=list)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -154,6 +168,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sparsities", nargs="+", type=float, choices=TARGET_SPARSITIES)
     p.add_argument("--seeds", nargs="+", type=int, help="default: every seed with a checkpoint")
     p.add_argument("--quick", action="store_true", help="tiny data, 1 epoch, CPU methods only")
+    p.add_argument(
+        "--width-sweep",
+        action=argparse.BooleanOptionalAction,
+        help="also time single layers of several widths (default: only with --preset run1)",
+    )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
     p.add_argument("--out", help="folder for CSVs, log and models (default: see above)")
     p.add_argument("--checkpoint-dir", default=str(CHECKPOINT_DIR))
@@ -186,6 +205,8 @@ def run(args: argparse.Namespace) -> Summary:
         summary = Summary()
         plan = make_plan(args, settings, summary)
         run_plan(plan, settings, summary)
+        if args.width_sweep:
+            run_width_sweep(settings, summary)
         log_summary(summary, log_path)
         return summary
     finally:
@@ -209,8 +230,9 @@ def make_plan(
 
 
 def selected_methods(names: list[str]) -> list[str]:
-    """`names` plus the reference and the methods they derive from, in registry order."""
+    """`names` plus the references and the methods they derive from, in registry order."""
     wanted = {REFERENCE, *names}
+    wanted |= {METHODS[n].reference for n in names if METHODS[n].reference}
     wanted |= {METHODS[n].derived_from for n in names if METHODS[n].derived_from}
     return [name for name in METHODS if name in wanted]
 
@@ -218,10 +240,31 @@ def selected_methods(names: list[str]) -> list[str]:
 def jobs_for(
     dataset: str, model: str, seed: int, methods: list[str], sparsities: list[float]
 ) -> list[Job]:
-    jobs = [Job(dataset, model, seed, REFERENCE, 0.0)]
-    for sparsity in sparsities:
-        jobs += [Job(dataset, model, seed, m, sparsity) for m in methods if m != REFERENCE]
-    return jobs
+    """The unpruned references first, then every method at the sparsities it can reach."""
+    return [
+        Job(dataset, model, seed, method, sparsity)
+        for sparsity in (0.0, *sparsities)
+        for method in methods
+        if sparsity in METHODS[method].sparsities
+    ]
+
+
+def run_width_sweep(settings: Settings, summary: Summary) -> None:
+    """Time single layers of several widths; an error is logged and does not stop the run."""
+    name = "width sweep"
+    if settings.quick or settings.device.type != "cuda":
+        summary.skipped.append((name, "needs a CUDA GPU, skipped on the CPU and in --quick mode"))
+        return
+    try:
+        failed = width_sweep.sweep(
+            settings.out_dir / "width_sweep", settings.device, settings.git_commit, log.info
+        )
+    except Exception as e:  # noqa: BLE001  the method results are already saved
+        log.error("FAILED %s: %s: %s", name, type(e).__name__, e)
+        log.debug("traceback for %s", name, exc_info=True)
+        summary.failed.append(name)
+        return
+    summary.failed += [f"{name}: {layer}" for layer in failed]
 
 
 def find_checkpoints(
