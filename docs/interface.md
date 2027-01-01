@@ -135,12 +135,12 @@ python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose y
 
 ### Measuring
 
-All measuring is in one function, `measure(model, x, device)` in `src/measure.py`. It is a stub until the benchmark script (task 5) replaces it with the same signature and return keys:
+All measuring is in one function, `measure(model, x, device)` in `src/measure.py` (task 5, details and reasons in `docs/benchmark.md`):
 
-- Latency: median and IQR over 10 timed forward passes after 3 warmup passes.
-- Energy, GPU clock and temperature: from NVML on CUDA, empty on the CPU.
+- Latency: median and IQR over up to 200 single, synchronised forward passes (CUDA events) after a warm-up of 50.
+- Energy: NVML energy counter over a loop of at least 1 s, in joules per sample, idle power included. GPU clock and temperature: median of samples taken during that loop. All three empty on the CPU.
 - Peak memory: `torch.cuda.max_memory_allocated` on CUDA. On the CPU it is only the size of the parameters and buffers.
-- FLOPs: 2 x non-zero weights x rows of every `nn.Linear`, for one sample. Attention matmuls and layers that are not `nn.Linear` (such as SNACK's) are not counted, so these FLOPs are too low, most of all for SNACK.
+- FLOPs: one sample, from the shapes of a real forward pass: 2 x rows x non-zero weights of every `nn.Linear` and SNACK layer, plus the two attention matmuls. Element-wise work is not counted.
 
 ## Masking: a copy without masks (for SNACK)
 

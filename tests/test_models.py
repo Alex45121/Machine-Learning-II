@@ -1,6 +1,7 @@
 """Tests for src/models.py and src/train.py. Fast ones run on CPU: pytest -m "not slow"."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -143,6 +144,9 @@ def test_quick_training_writes_outputs(kind, tmp_path, monkeypatch):
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8,
     reason="2:4 sparsity needs a CUDA GPU with compute capability 8.0+",
+)
+@pytest.mark.skipif(
+    os.name == "nt", reason="2:4 does not run in native Windows PyTorch; run it in WSL2"
 )
 def test_prunable_layers_accept_2to4():
     from torch.sparse import SparseSemiStructuredTensor, to_sparse_semi_structured
