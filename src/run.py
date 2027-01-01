@@ -11,7 +11,9 @@ interrupted run is resumed by starting it again. The pruned models that other me
 derive from are saved in models/ in the same folder. With --save-models (always on in the
 presets) every pruned model is also saved as a dense fp32 copy in dense_models/, and with
 --explain (also on in the presets) src/explain.py explains them at the end, with its rows
-in explain/ in the same folder. Rules: docs/interface.md.
+in explain/ in the same folder. With --push-results (on in the presets) the CSVs and logs
+are committed to a branch results/<preset>-<date> and pushed at the very end. Rules:
+docs/interface.md.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from src.interface import (
 from src.measure import measure
 from src.methods import layers, masking, neurons, no_pruning, snack
 from src.models import MODEL_KINDS, load_checkpoint
+from src.results_branch import push_results
 from src.train import evaluate, pick_device, set_seed, train
 from src.train import parse_args as train_args
 
@@ -87,10 +90,11 @@ DEFAULTS: dict[str, tuple | bool | None] = {
     "seeds": None,  # every seed with a checkpoint
     "save_models": False,
     "explain": False,
+    "push_results": False,
 }
 PRESETS: dict[str, dict[str, tuple | bool]] = {
-    "run1": {"seeds": (0,), "save_models": True, "explain": True},
-    "run2": {"datasets": DATASETS, "save_models": True, "explain": True},
+    "run1": {"seeds": (0,), "save_models": True, "explain": True, "push_results": True},
+    "run2": {"datasets": DATASETS, "save_models": True, "explain": True, "push_results": True},
 }
 DENSE_MODELS = "dense_models"  # folder next to the CSVs, read by src/explain.py
 BATCH_SIZES: tuple[int, ...] = (1, 32, 256)
@@ -175,6 +179,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="explain the saved models with src/explain.py at the end (on in the presets)",
     )
+    p.add_argument(
+        "--push-results",
+        action="store_true",
+        default=None,
+        help="commit the CSVs and logs to results/<preset>-<date> and push (on in the presets)",
+    )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
     p.add_argument("--out", help="folder for CSVs, log and models (default: see above)")
     p.add_argument("--checkpoint-dir", default=str(CHECKPOINT_DIR))
@@ -211,9 +221,11 @@ def run(args: argparse.Namespace) -> Summary:
         if args.explain:
             explain_saved_models(args, settings, summary)
         log_summary(summary, log_path)
-        return summary
     finally:
         stop_log()
+    if args.push_results:  # after stop_log, so the log file is complete
+        push_results(out_dir, args.preset)
+    return summary
 
 
 def make_plan(

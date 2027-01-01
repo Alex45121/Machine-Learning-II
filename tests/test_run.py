@@ -9,6 +9,7 @@ monkeypatch to test failures, derived methods and fp16.
 
 import copy
 import itertools
+import logging
 import shutil
 from pathlib import Path
 
@@ -240,9 +241,25 @@ def test_fp16_method_is_evaluated_and_measured_in_fp16(
     ("argv", "on"),
     [([], False), (["--preset", "run1"], True), (["--preset", "run2"], True)],
 )
-def test_presets_save_and_explain_the_models(argv: list[str], on: bool) -> None:
+def test_presets_save_explain_and_push(argv: list[str], on: bool) -> None:
     args = run_mod.parse_args(argv)
-    assert args.save_models is on and args.explain is on
+    assert args.save_models is on and args.explain is on and args.push_results is on
+
+
+def test_results_are_pushed_at_the_very_end(
+    tmp_path: Path, checkpoint_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pushed = []
+
+    def record(out_dir: Path, preset: str | None) -> None:
+        log_closed = not logging.getLogger("src").handlers
+        pushed.append((out_dir, preset, log_closed))
+
+    monkeypatch.setattr(run_mod, "push_results", record)
+
+    quick_run(tmp_path, checkpoint_dir, "masking", options=("--push-results",))
+
+    assert pushed == [(tmp_path, None, True)]
 
 
 def test_explanations_run_on_the_saved_models_at_the_end(
