@@ -9,6 +9,7 @@ monkeypatch to test failures, derived methods and fp16.
 
 import copy
 import itertools
+import logging
 import shutil
 from pathlib import Path
 
@@ -16,21 +17,15 @@ import pytest
 import torch
 import torch.nn as nn
 
+import src.explain as explain
 import src.run as run_mod
 from src.data import TimeSeriesDataset
-from src.interface import PrunedResult, checkpoint_name, count_nonzero_weights, validate_row
+from src.interface import PrunedResult, count_nonzero_weights, validate_row
 from src.methods import masking
 from src.run import Job, Method
+from tests.helpers import read_csv
 
 SPARSITY = 0.5
-
-
-@pytest.fixture
-def checkpoint_dir(checkpoint: Path, tmp_path: Path) -> Path:
-    folder = tmp_path / "checkpoints"
-    folder.mkdir()
-    shutil.copy(checkpoint, folder / checkpoint_name("FordA", "transformer", 0))
-    return folder
 
 
 @pytest.fixture
@@ -47,8 +42,10 @@ def written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     return rows
 
 
-def quick_run(out: Path, checkpoint_dir: Path, *methods: str) -> run_mod.Summary:
-    argv = ["--quick", "--models", "transformer", "--sparsities", str(SPARSITY)]
+def quick_run(
+    out: Path, checkpoint_dir: Path, *methods: str, options: tuple[str, ...] = ()
+) -> run_mod.Summary:
+    argv = ["--quick", "--models", "transformer", "--sparsities", str(SPARSITY), *options]
     argv += ["--device", "cpu", "--out", str(out), "--checkpoint-dir", str(checkpoint_dir)]
     return run_mod.run(run_mod.parse_args([*argv, "--methods", *methods]))
 
@@ -238,3 +235,58 @@ def test_fp16_method_is_evaluated_and_measured_in_fp16(
     (row,) = [row for row in written_rows if row["method"] == "half"]
     assert row["precision"] == "fp16"
     validate_row(row)
+
+
+@pytest.mark.parametrize(
+    ("argv", "on"),
+    [([], False), (["--preset", "run1"], True), (["--preset", "run2"], True)],
+)
+def test_presets_save_explain_and_push(argv: list[str], on: bool) -> None:
+    args = run_mod.parse_args(argv)
+    assert args.save_models is on and args.explain is on and args.push_results is on
+
+
+def test_results_are_pushed_at_the_very_end(
+    tmp_path: Path, checkpoint_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pushed = []
+
+    def record(out_dir: Path, preset: str | None) -> None:
+        log_closed = not logging.getLogger("src").handlers
+        pushed.append((out_dir, preset, log_closed))
+
+    monkeypatch.setattr(run_mod, "push_results", record)
+
+    quick_run(tmp_path, checkpoint_dir, "masking", options=("--push-results",))
+
+    assert pushed == [(tmp_path, None, True)]
+
+
+def test_explanations_run_on_the_saved_models_at_the_end(
+    tmp_path: Path, checkpoint_dir: Path
+) -> None:
+    summary = quick_run(tmp_path, checkpoint_dir, "masking", options=("--save-models", "--explain"))
+
+    assert summary.failed == []
+    for method in ("no_pruning", "masking"):
+        (row,) = read_csv(tmp_path / "explain" / f"FordA_transformer_{method}.csv")
+        assert float(row["target_sparsity"]) == (0.0 if method == "no_pruning" else SPARSITY)
+    assert (tmp_path / "explain" / "attributions_FordA_transformer_seed0.png").is_file()
+    (log_file,) = tmp_path.glob("run_*.log")
+    assert "spearman" in log_file.read_text()
+
+
+def test_failing_explanations_are_logged_and_keep_the_results(
+    tmp_path: Path, checkpoint_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(args: object) -> None:
+        raise RuntimeError("broken on purpose")
+
+    monkeypatch.setattr(explain, "explain_models", broken)
+
+    summary = quick_run(tmp_path, checkpoint_dir, "masking", options=("--save-models", "--explain"))
+
+    assert summary.failed == ["explanations"]
+    assert (tmp_path / "FordA_transformer_masking.csv").exists()
+    (log_file,) = tmp_path.glob("run_*.log")
+    assert "broken on purpose" in log_file.read_text()

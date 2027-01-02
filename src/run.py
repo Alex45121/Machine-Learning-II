@@ -8,7 +8,12 @@
 Rows go to results/raw/, or results/quick/ for --quick and CPU runs (or --out), with a
 log file run_<time>.log next to them. Combinations already in the CSV are skipped, so an
 interrupted run is resumed by starting it again. The pruned models that other methods
-derive from are saved in models/ in the same folder. Rules: docs/interface.md.
+derive from are saved in models/ in the same folder. With --save-models (always on in the
+presets) every pruned model is also saved as a dense fp32 copy in dense_models/, and with
+--explain (also on in the presets) src/explain.py explains them at the end, with its rows
+in explain/ in the same folder. With --push-results (on in the presets) the CSVs and logs
+are committed to a branch results/<preset>-<date> and pushed at the very end. Rules:
+docs/interface.md.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.sparse import SparseSemiStructuredTensor
 
 from src.data import DATASETS, TimeSeriesDataset, load_dataset, make_dataloaders, quick_subset
 from src.interface import (
@@ -45,6 +51,7 @@ from src.interface import (
 from src.measure import measure
 from src.methods import layers, masking, neurons, no_pruning, snack
 from src.models import MODEL_KINDS, load_checkpoint
+from src.results_branch import push_results
 from src.train import evaluate, pick_device, set_seed, train
 from src.train import parse_args as train_args
 
@@ -75,17 +82,21 @@ METHODS: dict[str, Method] = {
 }
 REFERENCE = "no_pruning"  # always run, at sparsity 0
 
-DEFAULTS: dict[str, tuple | None] = {
+DEFAULTS: dict[str, tuple | bool | None] = {
     "datasets": ("FordA",),
     "models": MODEL_KINDS,
     "methods": tuple(METHODS),
     "sparsities": TARGET_SPARSITIES,
     "seeds": None,  # every seed with a checkpoint
+    "save_models": False,
+    "explain": False,
+    "push_results": False,
 }
-PRESETS: dict[str, dict[str, tuple]] = {
-    "run1": {"seeds": (0,)},
-    "run2": {"datasets": DATASETS},
+PRESETS: dict[str, dict[str, tuple | bool]] = {
+    "run1": {"seeds": (0,), "save_models": True, "explain": True, "push_results": True},
+    "run2": {"datasets": DATASETS, "save_models": True, "explain": True, "push_results": True},
 }
+DENSE_MODELS = "dense_models"  # folder next to the CSVs, read by src/explain.py
 BATCH_SIZES: tuple[int, ...] = (1, 32, 256)
 QUICK_BATCH_SIZES: tuple[int, ...] = (32,)
 QUICK_SEEDS: tuple[int, ...] = (0,)
@@ -95,6 +106,7 @@ TRAIN_BATCH_SIZE: int = train_args([]).batch_size
 PRECISION_DTYPES: dict[str, torch.dtype] = {"fp32": torch.float32, "fp16": torch.float16}
 
 log = logging.getLogger("src.run")
+SRC_LOG = logging.getLogger("src")  # parent of the run and explain loggers
 
 
 @dataclass(frozen=True)
@@ -126,6 +138,7 @@ class Settings:
     finetune_epochs: int
     batch_sizes: tuple[int, ...]
     git_commit: str
+    save_models: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,7 +153,7 @@ class Loaded:
 class Summary:
     done: int = 0
     skipped: list[tuple[Job | str, str]] = field(default_factory=list)  # (job, reason)
-    failed: list[Job] = field(default_factory=list)
+    failed: list[Job | str] = field(default_factory=list)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -154,6 +167,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sparsities", nargs="+", type=float, choices=TARGET_SPARSITIES)
     p.add_argument("--seeds", nargs="+", type=int, help="default: every seed with a checkpoint")
     p.add_argument("--quick", action="store_true", help="tiny data, 1 epoch, CPU methods only")
+    p.add_argument(
+        "--save-models",
+        action="store_true",
+        default=None,
+        help="save every pruned model as dense fp32 for src/explain.py (on in the presets)",
+    )
+    p.add_argument(
+        "--explain",
+        action="store_true",
+        default=None,
+        help="explain the saved models with src/explain.py at the end (on in the presets)",
+    )
+    p.add_argument(
+        "--push-results",
+        action="store_true",
+        default=None,
+        help="commit the CSVs and logs to results/<preset>-<date> and push (on in the presets)",
+    )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda")
     p.add_argument("--out", help="folder for CSVs, log and models (default: see above)")
     p.add_argument("--checkpoint-dir", default=str(CHECKPOINT_DIR))
@@ -178,6 +209,7 @@ def run(args: argparse.Namespace) -> Summary:
         finetune_epochs=QUICK_FINETUNE_EPOCHS if args.quick else FINETUNE_EPOCHS,
         batch_sizes=QUICK_BATCH_SIZES if args.quick else BATCH_SIZES,
         git_commit=git_commit(),
+        save_models=args.save_models,
     )
     log_path = start_log(out_dir)
     try:
@@ -186,10 +218,14 @@ def run(args: argparse.Namespace) -> Summary:
         summary = Summary()
         plan = make_plan(args, settings, summary)
         run_plan(plan, settings, summary)
+        if args.explain:
+            explain_saved_models(args, settings, summary)
         log_summary(summary, log_path)
-        return summary
     finally:
         stop_log()
+    if args.push_results:  # after stop_log, so the log file is complete
+        push_results(out_dir, args.preset)
+    return summary
 
 
 def make_plan(
@@ -206,6 +242,35 @@ def make_plan(
             for seed, path in checkpoints.items():
                 plan[path] = jobs_for(dataset, model, seed, methods, args.sparsities)
     return plan
+
+
+def explain_saved_models(args: argparse.Namespace, settings: Settings, summary: Summary) -> None:
+    """Run src/explain.py on the saved models of this run; rows go to <out>/explain/."""
+    from src import explain  # imported here because src.explain imports this module
+
+    out = settings.out_dir
+    argv = ["--run-dir", str(out), "--out", str(out / "explain"), "--plot", *selection_argv(args)]
+    methods = [m for m in args.methods if m != REFERENCE]
+    if methods:
+        argv += ["--methods", *methods]
+    if settings.quick:
+        argv.append("--quick")
+    log.info("explaining the saved models")
+    try:
+        explain.explain_models(explain.parse_args(argv))
+    except Exception as e:  # noqa: BLE001  the pruning results are kept either way
+        log.error("FAILED explanations: %s: %s", type(e).__name__, e)
+        log.debug("traceback for the explanations", exc_info=True)
+        summary.failed.append("explanations")
+
+
+def selection_argv(args: argparse.Namespace) -> list[str]:
+    """The --datasets, --models, --sparsities and --seeds of `args` as command-line options."""
+    argv = ["--datasets", *args.datasets, "--models", *args.models]
+    argv += ["--sparsities", *map(str, args.sparsities)]
+    if args.seeds:
+        argv += ["--seeds", *map(str, args.seeds)]
+    return argv
 
 
 def selected_methods(names: list[str]) -> list[str]:
@@ -316,6 +381,8 @@ def run_job(job: Job, loaded: Loaded, settings: Settings) -> str | None:
     if is_done(csv_path, job):
         return "already in the results"
     result = pruned_result(job, loaded, settings)
+    if settings.save_models:
+        save_dense_model(job, result, loaded, settings)
     for row in result_rows(job, result, loaded.data, settings):
         append_row(csv_path, row)
     return None
@@ -353,9 +420,44 @@ def is_base(name: str) -> bool:
     return any(method.derived_from == name for method in METHODS.values())
 
 
-def saved_model_path(out_dir: Path, job: Job) -> Path:
+def saved_model_path(out_dir: Path, job: Job, folder: str = "models") -> Path:
     name = f"{job.dataset}_{job.model}_{job.method}_s{job.sparsity}_seed{job.seed}.pt"
-    return out_dir / "models" / name
+    return out_dir / folder / name
+
+
+def save_dense_model(job: Job, result: PrunedResult, loaded: Loaded, settings: Settings) -> Path:
+    """Save a dense fp32 copy of the pruned model in dense_models/, with its counts.
+
+    The whole module is saved, so shrunk layers and removed blocks come back as they are.
+    A derived method (SNACK) saves the model it was converted from: same weights, same
+    function, and layers that give input gradients.
+    """
+    model = result.model
+    method = METHODS[job.method]
+    if method.derived_from is not None:
+        model = pruned_result(replace(job, method=method.derived_from), loaded, settings).model
+    path = saved_model_path(settings.out_dir, job, DENSE_MODELS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    saved = {
+        "model": dense_copy(model),
+        "actual_sparsity": result.actual_sparsity,
+        "nonzero_params": result.nonzero_params,
+    }
+    torch.save(saved, path)
+    return path
+
+
+def dense_copy(model: nn.Module) -> nn.Module:
+    """An fp32 copy on the CPU with plain nn.Linear layers, giving the same outputs.
+
+    Masks are applied for good and 2:4 weights are stored dense again. SNACK layers are
+    not converted: save the masked model SNACK was made from instead.
+    """
+    dense = masking.make_permanent(model)  # a copy, also for a model without masks
+    for layer in dense.modules():
+        if isinstance(layer, nn.Linear) and isinstance(layer.weight, SparseSemiStructuredTensor):
+            layer.weight = nn.Parameter(layer.weight.to_dense())
+    return dense.float().cpu().eval()
 
 
 def prune(job: Job, loaded: Loaded, settings: Settings) -> PrunedResult:
@@ -409,7 +511,10 @@ def git_commit() -> str:
 
 
 def start_log(out_dir: Path) -> Path:
-    """Log to the console and to out_dir/run_<time>.log (the file also gets tracebacks)."""
+    """Log to the console and to out_dir/run_<time>.log (the file also gets tracebacks).
+
+    The handlers sit on the "src" logger, so the log of src/explain.py lands there too.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"run_{datetime.now():%Y-%m-%d_%H%M%S}.log"
     to_file = logging.FileHandler(path, encoding="utf-8")
@@ -418,15 +523,15 @@ def start_log(out_dir: Path) -> Path:
     to_console.setLevel(logging.INFO)
     for handler in (to_file, to_console):
         handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
-        log.addHandler(handler)
-    log.setLevel(logging.DEBUG)
+        SRC_LOG.addHandler(handler)
+    SRC_LOG.setLevel(logging.DEBUG)
     return path
 
 
 def stop_log() -> None:
-    for handler in list(log.handlers):
+    for handler in list(SRC_LOG.handlers):
         handler.close()
-        log.removeHandler(handler)
+        SRC_LOG.removeHandler(handler)
 
 
 def log_summary(summary: Summary, log_path: Path) -> None:

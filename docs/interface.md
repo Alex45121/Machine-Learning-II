@@ -131,6 +131,9 @@ python -m src.run --methods masking --sparsities 0.9 --seeds 0 1   # or choose y
 - Resume: a combination that is already in its CSV is skipped, so start the same command again after a crash. A failing combination is logged with its traceback in `run_<time>.log` (next to the CSVs) and the run goes on; the summary at the end lists what was done, skipped and failed. The log starts with the settings and the git commit.
 - Pruning and fine-tuning are seeded per combination, so a rerun gives the same model.
 - Methods are listed in `METHODS` in `src/run.py`. Adding one is one line, e.g. `"two_four": Method(two_four.prune, needs_gpu=True)`. Methods with `needs_gpu` are skipped on the CPU and in `--quick` mode. If a method returns `precision="fp16"`, the inputs are cast to fp16 for evaluation and measuring.
+- `--save-models` (always on in `--preset run1` and `run2`): every pruned model, the unpruned one included, is also saved as a dense fp32 copy in `dense_models/` next to the CSVs, for the explanations below. SNACK saves the masked model it was converted from (same weights).
+- `--explain` (also always on in the presets): when the pruning runs are done, the saved models are explained (see Explanations below), with the rows and plots in `explain/` next to the CSVs and the output in the same log file. If the explanations fail, the pruning results are kept and the summary lists `explanations` as failed.
+- `--push-results` (also always on in the presets): at the very end the CSVs and log files of the results folder, the explanations included, are committed to a new branch `results/<preset>-<date>` (e.g. `results/run1-2026-12-18`) and pushed; the branch name is printed. Model files (`.pt`) are never committed. The commit uses a temporary index, so your checked-out branch, working tree and staged files are not touched; a second run on the same day adds a commit to the same branch. If the push fails (no network, no rights), nothing crashes: the run prints which folder holds the results, so they can be pushed by hand.
 - `derived_from`: SNACK does not prune itself. It converts the masked model of the masking run with the same dataset, model, seed and sparsity (`snack.from_masked`), so methods 1 and 2 have identical weights. The masked models are saved in `models/` next to the CSVs (gitignored); after a crash SNACK loads the saved model, and only prunes again if that file is missing.
 
 ### Measuring
@@ -141,6 +144,42 @@ All measuring is in one function, `measure(model, x, device)` in `src/measure.py
 - Energy: NVML energy counter over a loop of at least 1 s, in joules per sample, idle power included. GPU clock and temperature: median of samples taken during that loop. All three empty on the CPU.
 - Peak memory: `torch.cuda.max_memory_allocated` on CUDA. On the CPU it is only the size of the parameters and buffers.
 - FLOPs: one sample, from the shapes of a real forward pass: 2 x rows x non-zero weights of every `nn.Linear` and SNACK layer, plus the two attention matmuls. Element-wise work is not counted.
+
+## Explanations
+
+`src/explain.py` (task 11) checks whether a pruned model still looks at the same parts of the series as the unpruned model of the same dataset, model type and seed:
+
+```bash
+python -m src.explain --quick                      # CPU smoke test: runs src.run --quick --save-models first
+python -m src.explain --run-dir results/raw --plot # the saved models of a real run
+python -m src.explain --methods masking --sparsities 0.9 --seeds 0 1
+```
+
+`--preset run1` and `run2` already do this at the end of the run, on the same results folder, so nobody has to start it or copy models. By hand it reads the models from `<run dir>/dense_models/`, and it needs no GPU or checkpoints. The files are whole pickled modules (removed blocks and shrunk layers have no fixed config), loaded with `torch.load(..., weights_only=False)`; only load files our own run script wrote. Rows go to `results/explain/` (`results/explain/quick/` for `--quick`, or `--out`). A model that is already in its CSV is skipped.
+
+Choices (say so in the group if you want something else):
+
+- Integrated Gradients (Captum) with 50 steps and a zero baseline. The data is normalised, so zero is the training mean.
+- The same 200 test series for every model: a stratified subset of the test set with a fixed seed (`--quick`: 32 series, 8 steps).
+- Every model is explained for the true class of the series, not its own prediction, so all models answer the same question. The deletion test also tracks the true class.
+- Attributions are computed on the padded input, then the padded time steps are dropped before any metric.
+- Importance of a time step = the absolute attributions summed over channels. The signed attributions are kept for the plot.
+- Models that give no input gradients (SNACK's kernel, 2:4 sparse weights, fp16) are explained through their dense fp32 equivalent with the same weights: an explanation depends on the function, not on how it is computed. SNACK uses the masked model it came from; a test checks that both give the same attributions.
+
+One row per model in `results/explain/<dataset>_<model>_<method>.csv`, checked by `append_explain_row` against `EXPLAIN_COLUMN_RULES` in `src/interface.py`:
+
+| Column | Meaning |
+|---|---|
+| `dataset`, `model`, `method`, `target_sparsity`, `actual_sparsity`, `seed` | as in the results format |
+| `n_samples` | number of explained test series |
+| `spearman_mean`, `spearman_std` | Spearman rank correlation of the importances with the unpruned model, per series |
+| `top10_overlap_mean`, `top10_overlap_std` | shared part of the 10% most important time steps (intersection / k), per series |
+| `deletion_auc` | deletion test (Petsiuk et al., RISE): the most important time steps are set to the baseline in steps of 5% up to 50%; area under the mean true-class probability, divided by 0.5. Lower means the explanation points at steps the model really uses |
+| `deletion_auc_random` | the same with a random order, the same for every model, as a reference |
+| `subset_accuracy` | accuracy on the explained series, for context |
+| `timestamp`, `git_commit` | as in the results format |
+
+The unpruned model gets a row too (Spearman and overlap 1). `--plot` saves `attributions_<dataset>_<model>_seed<k>.png` for the poster: one test series with the signed attributions of the unpruned model and each method, at the highest selected sparsity.
 
 ## Masking: a copy without masks (for SNACK)
 
